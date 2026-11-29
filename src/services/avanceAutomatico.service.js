@@ -2,6 +2,7 @@ import { query, transaction } from '../config/db.js';
 import { cierreManualPedidoSql, finPedidoSql } from '../config/produccion.js';
 import { ESTADOS_VENTA, MINUTOS_COMPLETAR_VENTA_LOCAL, ZONA_HORARIA_NEGOCIO } from '../config/ventas.js';
 import { notificarEstadoPedido } from './pedidoEmail.service.js';
+import { emitirCambios } from './eventos.service.js';
 
 const ordenVencida = (alias, zona) =>
   `${finPedidoSql(alias)} <= now() AT TIME ZONE ${zona}::text
@@ -28,7 +29,7 @@ const ventaVencida = (zona) => `(
 )`;
 
 export async function avanzarAutomaticamente({ pedidoListoId = null } = {}) {
-  const { ventas, listos } = await transaction(async (client) => {
+  const { ordenes, ventas, listos } = await transaction(async (client) => {
     // Los cambios manuales toman el mismo bloqueo de venta antes de modificar sus órdenes.
     const { rows: candidatas } = await client.query(
       `SELECT id_venta FROM tb_venta
@@ -80,28 +81,40 @@ export async function avanzarAutomaticamente({ pedidoListoId = null } = {}) {
           AND ${tienePedidos} AND ${todasCompletadas}`,
       [idsListos, ESTADOS_VENTA.POR_ENTREGAR],
     ) : { rows: [] };
-    return { ventas, listos };
+    return { ordenes, ventas, listos };
   });
+
+  // Solo lo confirmado y solo si algún estado cambió de verdad. Se junta todo
+  // para enviar un solo mensaje por recurso al final.
+  const cambios = ordenes.length || ventas.length
+    ? [{ recurso: 'ordenes-produccion' }, { recurso: 'ventas' }]
+    : [];
 
   for (const { id_venta } of ventas) void notificarEstadoPedido(id_venta, 'Completado');
   for (const { id_venta } of listos) void notificarEstadoPedido(id_venta, 'Listo para recoger');
-  const { rows: preparaciones } = await query(
-    `SELECT id_orden_produccion FROM tb_orden_produccion
-      WHERE tipo = 'Preparacion' AND estado = 'En proceso'
-        AND fecha_en_proceso IS NOT NULL AND tiempo_preparacion_min > 0
-        AND fecha_en_proceso + tiempo_preparacion_min * interval '1 minute' <= now() AT TIME ZONE $1::text
-      ORDER BY id_orden_produccion`,
-    [ZONA_HORARIA_NEGOCIO],
-  );
-  if (preparaciones.length) {
-    const { completarPreparacionAutomatica } = await import('./ordenesProduccion.service.js');
-    for (const preparacion of preparaciones) {
-      try {
-        await completarPreparacionAutomatica(Number(preparacion.id_orden_produccion));
-      } catch (error) {
-        console.error(`No se pudo completar automáticamente la preparación ${preparacion.id_orden_produccion}:`, error);
+  let preparaciones = [];
+  try {
+    ({ rows: preparaciones } = await query(
+      `SELECT id_orden_produccion FROM tb_orden_produccion
+        WHERE tipo = 'Preparacion' AND estado = 'En proceso'
+          AND fecha_en_proceso IS NOT NULL AND tiempo_preparacion_min > 0
+          AND fecha_en_proceso + tiempo_preparacion_min * interval '1 minute' <= now() AT TIME ZONE $1::text
+        ORDER BY id_orden_produccion`,
+      [ZONA_HORARIA_NEGOCIO],
+    ));
+    if (preparaciones.length) {
+      const { completarPreparacionAutomatica } = await import('./ordenesProduccion.service.js');
+      for (const preparacion of preparaciones) {
+        try {
+          const orden = await completarPreparacionAutomatica(Number(preparacion.id_orden_produccion));
+          if (orden) cambios.push({ recurso: 'ordenes-produccion', id: orden.id_orden_produccion });
+        } catch (error) {
+          console.error(`No se pudo completar automáticamente la preparación ${preparacion.id_orden_produccion}:`, error);
+        }
       }
     }
+  } finally {
+    if (cambios.length) emitirCambios(cambios);
   }
   return ventas.length;
 }

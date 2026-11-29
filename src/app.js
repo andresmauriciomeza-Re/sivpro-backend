@@ -20,6 +20,8 @@ import proveedoresRouter from './routes/proveedores.routes.js';
 import ordenesCompraRouter from './routes/ordenesCompra.routes.js';
 import comprasRouter from './routes/compras.routes.js';
 import parametrosCostosRouter from './routes/parametrosCostos.routes.js';
+import eventosRouter from './routes/eventos.routes.js';
+import { emitirCambio } from './services/eventos.service.js';
 
 const app = express();
 
@@ -47,6 +49,43 @@ app.use(
 );
 app.use(express.json());
 
+// Avisos en tiempo real: primer segmento de la ruta -> recurso anunciado. Lo que
+// no está aquí (uploads, eventos, auth...) no emite.
+const RECURSOS_CON_AVISO = new Map(
+  [
+    'ventas', 'ordenes-produccion', 'insumos', 'productos', 'categorias-productos',
+    'compras', 'ordenes-compra', 'proveedores', 'clientes', 'usuarios', 'empleados',
+    'roles', 'fichas', 'productos-no-conformes', 'parametros-costos',
+  ].map((recurso) => [recurso, recurso])
+);
+RECURSOS_CON_AVISO.set('devoluciones', 'ventas');
+
+function recursoModificado(ruta) {
+  const [primero = '', segundo, tercero] = ruta.toLowerCase().split('/').filter(Boolean);
+  // De /auth solo la edición del propio perfil cambia datos que otros ven.
+  if (primero === 'auth') return segundo === 'perfil' ? { recurso: 'usuarios', id: null } : null;
+  const recurso = RECURSOS_CON_AVISO.get(primero);
+  if (!recurso) return null;
+  // En estas rutas el :id es el documento de la persona (dato personal), y en
+  // devoluciones es el de la devolución, no el de la venta: no se envía.
+  const omitirId =
+    ['usuarios', 'clientes', 'devoluciones'].includes(primero) ||
+    tercero === 'reenviar-invitacion';
+  return { recurso, id: !omitirId && /^\d+$/.test(segundo ?? '') ? segundo : null };
+}
+
+app.use('/api', (req, res, next) => {
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+    const cambio = recursoModificado(req.path);
+    if (cambio) {
+      res.on('finish', () => {
+        if (res.statusCode >= 200 && res.statusCode < 300) emitirCambio(cambio.recurso, cambio.id);
+      });
+    }
+  }
+  next();
+});
+
 app.use('/api', healthRouter);
 app.use('/api', authRouter);
 app.use('/api', uploadsRouter);
@@ -66,6 +105,7 @@ app.use('/api', proveedoresRouter);
 app.use('/api', ordenesCompraRouter);
 app.use('/api', comprasRouter);
 app.use('/api', parametrosCostosRouter);
+app.use('/api', eventosRouter);
 
 app.use((req, res) => {
   res.status(404).json({
