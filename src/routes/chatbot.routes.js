@@ -58,4 +58,16 @@ router.post(
   consultarChatbotController
 );
 
+router.use('/chatbot/consulta', (error, req, res, next) => {
+  if (req.method !== 'POST' || res.headersSent) return next(error);
+  if (!(error instanceof AppError)) return next(error);
+
+  const { message, statusCode, code } = error;
+  return res.status(statusCode).json({
+    type: 'error',
+    message,
+    error: { message, statusCode, ...(code ? { code } : {}) },
+  });
+});
+
 export default router;

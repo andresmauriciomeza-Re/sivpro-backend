@@ -21,8 +21,6 @@ import ordenesCompraRouter from './routes/ordenesCompra.routes.js';
 import comprasRouter from './routes/compras.routes.js';
 import parametrosCostosRouter from './routes/parametrosCostos.routes.js';
 import eventosRouter from './routes/eventos.routes.js';
-import { emitirCambio } from './services/eventos.service.js';
-import eventosRouter from './routes/eventos.routes.js';
 import chatbotRouter from './routes/chatbot.routes.js';
 import { emitirCambio } from './services/eventos.service.js';
 

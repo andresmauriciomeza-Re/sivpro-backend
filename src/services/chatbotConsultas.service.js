@@ -325,22 +325,24 @@ export async function ejecutarHerramienta(
       );
 
     case 'solicitarAclaracion':
-      return {
-        type: 'clarification',
-        message:
-          '¿Puedes especificar qué información deseas consultar y de qué periodo?',
-      };
-
     case 'consultaNoDisponible':
-      return {
-        type: 'error',
-        message:
-          'Esta consulta todavía no está disponible en el asistente.',
-      };
+      if (!parametros || typeof parametros !== 'object' ||
+          Array.isArray(parametros) || Object.keys(parametros).length !== 0) {
+        throw new AppError('Par?metros no v?lidos.', 400);
+      }
+      return nombre === 'solicitarAclaracion'
+        ? {
+            type: 'clarification',
+            message: '?Puedes especificar qu? informaci?n deseas consultar y de qu? periodo?',
+          }
+        : {
+            type: 'error',
+            message: 'Esta consulta todav?a no est? disponible en el asistente.',
+          };
 
     default:
       throw new AppError(
-        'La operación solicitada no está permitida.',
+        'La operaci?n solicitada no est? permitida.',
         400
       );
   }
