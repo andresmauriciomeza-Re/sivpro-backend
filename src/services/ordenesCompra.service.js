@@ -1,6 +1,7 @@
 import AppError from '../errors/AppError.js';
 import { query, transaction } from '../config/db.js';
 import {
+  PRESENTACIONES_COMPRA,
   calcularImporteLinea,
   convertirABase,
   convertirCantidadCompra,
@@ -691,6 +692,9 @@ export async function recibirOrdenCompra(idOrdenCompra, datos) {
           );
           const insumo = insumos[0];
           if (!insumo) throw new AppError('Insumo no encontrado.', 404);
+          if (item.factor_presentacion == null && item.medida === pendiente.unidad && PRESENTACIONES_COMPRA.includes(item.medida)) {
+            item.factor_presentacion = Number(pendiente.unidades_base) / Number(pendiente.solicitada);
+          }
           recibido = (await convertirItemABase(client, item, insumo)).unidadesBase;
           limite = Number(pendiente.unidades_base);
         } else {

@@ -1,4 +1,5 @@
 import AppError from '../errors/AppError.js';
+import { enviarComprobantePorCorreo, obtenerComprobanteVenta } from '../services/comprobanteVenta.service.js';
 import {
   anularVenta,
   cancelarVentaCliente,
@@ -74,6 +75,23 @@ export async function obtenerVentaController(req, res, next) {
 export async function obtenerMiVentaController(req, res, next) {
   try {
     res.json(await obtenerVentaCliente(req.usuario.id, idNumerico(req.params.id)));
+  } catch (error) { next(error); }
+}
+
+export async function descargarComprobanteVentaController(req, res, next) {
+  try {
+    const id = idNumerico(req.params.id);
+    const pdf = await obtenerComprobanteVenta(id, Number(req.query.ancho ?? 80));
+    res.set('Cache-Control', 'private, no-store');
+    res.set('Content-Disposition', `inline; filename="Comprobante-${id}.pdf"`);
+    res.type('application/pdf').send(pdf);
+  } catch (error) { next(error); }
+}
+
+export async function enviarComprobanteVentaController(req, res, next) {
+  try {
+    const correo = typeof req.body?.correo === 'string' ? req.body.correo.trim() : req.body?.correo;
+    res.json(await enviarComprobantePorCorreo(idNumerico(req.params.id), correo, Number(req.body?.ancho ?? 80)));
   } catch (error) { next(error); }
 }
 

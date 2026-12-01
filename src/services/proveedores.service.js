@@ -104,13 +104,15 @@ export async function actualizarProveedor(idProveedor, datos) {
   try {
     return await transaction(async (client) => {
       const { rows: actuales } = await client.query(
-        `SELECT id_proveedor, tipo_persona, nit, dv, nombre, tipo_documento, numero_documento
+        `SELECT id_proveedor, tipo_persona, nit, dv, nombre, tipo_documento, numero_documento, estado
            FROM tb_proveedores
           WHERE id_proveedor = $1
           FOR UPDATE`,
         [idProveedor]
       );
       if (!actuales[0]) throw new AppError('Proveedor no encontrado.', 404);
+      if (!actuales[0].estado) throw new AppError('Activa el proveedor antes de editarlo.', 409);
+      if (datos.estado === false) throw new AppError('Desactiva el proveedor desde su acción de estado.', 409);
       if (datos.tipo_persona !== actuales[0].tipo_persona) {
         throw new AppError('El tipo_persona del proveedor no se puede cambiar.', 400);
       }
@@ -184,8 +186,9 @@ export async function cambiarEstadoProveedor(idProveedor, estado) {
 export async function eliminarProveedor(idProveedor) {
   try {
     return await transaction(async (client) => {
-      const { rows } = await client.query('SELECT id_proveedor, nombre FROM tb_proveedores WHERE id_proveedor = $1 FOR UPDATE', [idProveedor]);
+      const { rows } = await client.query('SELECT id_proveedor, nombre, estado FROM tb_proveedores WHERE id_proveedor = $1 FOR UPDATE', [idProveedor]);
       if (!rows[0]) throw new AppError('Proveedor no encontrado.', 404);
+      if (!rows[0].estado) throw new AppError('Activa el proveedor antes de eliminarlo.', 409);
       const { rows: ordenes } = await client.query(
         'SELECT EXISTS (SELECT 1 FROM tb_ordencompras WHERE id_proveedor = $1) AS tiene_ordenes',
         [idProveedor]

@@ -48,18 +48,18 @@ export async function miContratacionControlador(req, res, next) {
 
 export async function editarEmpleadoControlador(req, res, next) {
   try {
-    res.status(200).json(await editarEmpleado(Number(req.params.id), req.body));
+    res.status(200).json(await editarEmpleado(Number(req.params.id), req.body, req.usuario.id));
   } catch (error) { next(error); }
 }
 
 export async function cambiarEstadoEmpleadoControlador(req, res, next) {
   try {
-    res.status(200).json(await cambiarEstadoEmpleado(Number(req.params.id), req.body.estado));
+    res.status(200).json(await cambiarEstadoEmpleado(Number(req.params.id), req.body.estado, req.usuario.id));
   } catch (error) { next(error); }
 }
 
 export async function crearContratacionControlador(req, res, next) {
   try {
-    res.status(201).json(await crearContratacion(Number(req.params.id), req.body));
+    res.status(201).json(await crearContratacion(Number(req.params.id), req.body, req.usuario.id));
   } catch (error) { next(error); }
 }

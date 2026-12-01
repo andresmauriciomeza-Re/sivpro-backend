@@ -27,18 +27,18 @@ export async function crearRolControlador(req, res, next) {
 
 export async function editarRolControlador(req, res, next) {
   try {
-    res.status(200).json(await editarRol(req.params.id, req.body));
+    res.status(200).json(await editarRol(req.params.id, req.body, req.usuario.id));
   } catch (error) { next(error); }
 }
 
 export async function cambiarEstadoRolControlador(req, res, next) {
   try {
-    res.status(200).json(await cambiarEstadoRol(req.params.id, req.body?.estado));
+    res.status(200).json(await cambiarEstadoRol(req.params.id, req.body?.estado, req.usuario.id));
   } catch (error) { next(error); }
 }
 
 export async function eliminarRolControlador(req, res, next) {
   try {
-    res.status(200).json(await eliminarRol(req.params.id));
+    res.status(200).json(await eliminarRol(req.params.id, req.usuario.id));
   } catch (error) { next(error); }
 }

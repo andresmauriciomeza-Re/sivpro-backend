@@ -218,7 +218,7 @@ export async function editarProducto(idProducto, datos) {
   try {
     return await transaction(async (client) => {
       const { rows } = await client.query(
-        `SELECT p.id_producto, p.id_categoria, p.tipo, p.unidad_compra,
+        `SELECT p.id_producto, p.id_categoria, p.tipo, p.unidad_compra, p.estado,
                 p.unidades_por_empaque, p.precio_venta, p.precio_grande,
                 c.nombre AS categoria_nombre
            FROM tb_productos p
@@ -229,6 +229,7 @@ export async function editarProducto(idProducto, datos) {
       );
       const actual = rows[0];
       if (!actual) throw new AppError('Producto no encontrado.', 404);
+      if (actual.estado === 'Descontinuado') throw new AppError('Vuelve a poner el producto en el menú antes de editarlo.', 409);
 
       if (datos.tipo !== undefined && datos.tipo !== actual.tipo) {
         throw new AppError('El tipo de producto no se puede cambiar.', 400);

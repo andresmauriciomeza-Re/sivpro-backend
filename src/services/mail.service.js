@@ -1,5 +1,6 @@
 import nodemailer from 'nodemailer';
 import QRCode from 'qrcode';
+import AppError from '../errors/AppError.js';
 import {
   buildIngresoEquipoEmail,
   buildInvitacionEmpleadoEmail,
@@ -322,6 +323,26 @@ export async function enviarEstadoPedido(datos) {
     console.log(`Correo de estado ${datos.estado} enviado para el pedido ${datos.id}`);
   } catch (error) {
     console.error(`No se pudo enviar el correo de estado del pedido ${datos?.id ?? '?'}: ${error?.code || error?.message || error}`);
+  }
+}
+
+export async function enviarComprobanteVenta({ idVenta, destinatario, nombre, pdf }) {
+  if (!hayCredenciales()) throw new AppError('El servicio de correo del servidor aún no está configurado.', 503);
+  let respuesta;
+  try {
+    respuesta = await obtenerTransporte().sendMail({
+      from: process.env.MAIL_FROM || `"Pizzería La Sirena" <${process.env.MAIL_USER}>`,
+      replyTo: process.env.MAIL_REPLY_TO || process.env.MAIL_USER,
+      to: { address: destinatario, name: '' },
+      subject: `Comprobante de compra #${idVenta} — Pizzería La Sirena`,
+      text: `Hola${nombre ? `, ${nombre}` : ''}:\n\nGracias por comprar en la Pizzería La Sirena. Adjuntamos el comprobante de tu compra.\n\nEsperamos atenderte nuevamente.\nPizzería La Sirena`,
+      attachments: [{ filename: `Comprobante-${idVenta}.pdf`, content: pdf, contentType: 'application/pdf' }],
+    });
+  } catch {
+    throw new AppError('El servicio de correo no aceptó el envío. Verifica el destinatario e intenta de nuevo.', 502);
+  }
+  if (!respuesta.accepted?.some(direccion => direccion.toLowerCase() === destinatario.toLowerCase())) {
+    throw new AppError('El proveedor de correo no aceptó el destinatario.', 502);
   }
 }
 

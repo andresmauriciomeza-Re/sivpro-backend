@@ -1,5 +1,5 @@
 import AppError from '../errors/AppError.js';
-import { query } from '../config/db.js';
+import { query, transaction } from '../config/db.js';
 import { convertirABase, PRESENTACIONES_COMPRA } from '../utils/compras.js';
 
 function mapearPresentacion(row) {
@@ -40,8 +40,18 @@ export async function listarPresentaciones(idInsumo) {
  * configurar el factor cuando el usuario compra una presentación nueva.
  */
 export async function guardarPresentacion(idInsumo, datos) {
-  await validarInsumoExistente(idInsumo);
-  const { rows } = await query(
+  return transaction(async (client) => {
+    const { rows: [insumo] } = await client.query(
+      `SELECT to_jsonb(i)->>'presentacion_compra' AS predeterminada,
+              (to_jsonb(i)->>'unidades_por_paquete')::numeric * i.peso_medida AS factor
+         FROM tb_insumo i WHERE id_insumo = $1 FOR UPDATE`,
+      [idInsumo]
+    );
+    if (!insumo) throw new AppError('Insumo no encontrado.', 404);
+    if (insumo.predeterminada === datos.presentacion && (!datos.estado || Number(insumo.factor) !== datos.unidades_base)) {
+      throw new AppError('Cambia la presentación predeterminada desde Gestión de Insumos.', 409);
+    }
+    const { rows } = await client.query(
     `INSERT INTO tb_insumo_presentacion (id_insumo, presentacion, unidades_base, estado)
      VALUES ($1, $2, $3, $4)
      ON CONFLICT (id_insumo, presentacion)
@@ -49,8 +59,9 @@ export async function guardarPresentacion(idInsumo, datos) {
                    estado = EXCLUDED.estado
      RETURNING id_presentacion, id_insumo, presentacion, unidades_base, estado`,
     [idInsumo, datos.presentacion, datos.unidades_base, datos.estado]
-  );
-  return mapearPresentacion(rows[0]);
+    );
+    return mapearPresentacion(rows[0]);
+  });
 }
 
 /**
