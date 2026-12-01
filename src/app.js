@@ -22,6 +22,7 @@ import comprasRouter from './routes/compras.routes.js';
 import parametrosCostosRouter from './routes/parametrosCostos.routes.js';
 import eventosRouter from './routes/eventos.routes.js';
 import chatbotRouter from './routes/chatbot.routes.js';
+import { limitarTiempoChatbot } from './controllers/chatbot.controller.js';
 import { emitirCambio } from './services/eventos.service.js';
 
 const app = express();
@@ -48,6 +49,7 @@ app.use(
     },
   })
 );
+app.post(['/api/chatbot/consulta', '/api/chatbot/pedidos/propuestas'], limitarTiempoChatbot);
 app.use(express.json());
 
 // Avisos en tiempo real: primer segmento de la ruta -> recurso anunciado. Lo que

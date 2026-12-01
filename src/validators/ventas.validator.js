@@ -1,7 +1,7 @@
 import { validarMinutosPreparacionPedido } from './ordenesProduccion.validator.js';
 import AppError from '../errors/AppError.js';
 
-const TIPOS_PAGO = ['Nequi', 'Bancolombia', 'Efectivo'];
+export const TIPOS_PAGO = Object.freeze(['Nequi', 'Bancolombia', 'Efectivo']);
 
 /** Motivos fijos de rechazo de pago. El cuarto ("Otro") no viaja solo: el
     frontend lo envía siempre como `Otro: <texto>` y aquí se valida igual. */

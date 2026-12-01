@@ -1,5 +1,6 @@
 
 import AppError from '../errors/AppError.js';
+import { idConversacionValido } from '../services/chatbotConversacion.service.js';
 
 export const MAX_PREGUNTA = 500;
 export const MAX_CONTEXTO = 6;
@@ -7,7 +8,7 @@ export const MAX_MENSAJE = 1500;
 
 export function validarConsultaChatbot(req, res, next) {
   try {
-    const { question, context = [] } = req.body ?? {};
+    const { question, context = [], conversationId } = req.body ?? {};
 
     if (typeof question !== 'string') {
       throw new AppError('Debes ingresar una pregunta.', 400);
@@ -30,7 +31,11 @@ export function validarConsultaChatbot(req, res, next) {
       throw new AppError('El contexto de la conversación no es válido.', 400);
     }
 
-    const contexto = context.map((mensaje) => {
+    if (conversationId != null && !idConversacionValido(conversationId)) {
+      throw new AppError('Identificador de conversación inválido.', 400);
+    }
+
+    for (const mensaje of context) {
       if (
         !mensaje ||
         !['user', 'assistant'].includes(mensaje.role) ||
@@ -39,17 +44,9 @@ export function validarConsultaChatbot(req, res, next) {
       ) {
         throw new AppError('El contexto contiene mensajes inválidos.', 400);
       }
+    }
 
-      return {
-        role: mensaje.role,
-        content: mensaje.content.trim(),
-      };
-    });
-
-    req.consultaChatbot = {
-      pregunta,
-      contexto,
-    };
+    req.consultaChatbot = { pregunta, conversationId };
 
     next();
   } catch (error) {

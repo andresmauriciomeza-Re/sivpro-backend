@@ -16,12 +16,13 @@ import {
 } from '../validators/chatbot.validator.js';
 
 import {
-  consultarChatbotController,
+  cancelarPropuestaChatbotController, cerrarChatbotController, consultarChatbotController, prepararPropuestaChatbotController,
 } from '../controllers/chatbot.controller.js';
 
 const router = Router();
 
 function verificarAdministrador(req, res, next) {
+  if (req.signalChatbot?.aborted) return;
   const rol = String(req.usuario?.rol ?? '')
     .trim()
     .toLowerCase();
@@ -58,11 +59,21 @@ router.post(
   consultarChatbotController
 );
 
-router.use('/chatbot/consulta', (error, req, res, next) => {
-  if (req.method !== 'POST' || res.headersSent) return next(error);
-  if (!(error instanceof AppError)) return next(error);
+const permisoPreparar = requierePermiso({
+  modulo: 'Ventas', nombre: 'Ventas', privilegio: 'Crear',
+  mensaje: 'No tienes permiso para preparar pedidos.',
+});
 
-  const { message, statusCode, code } = error;
+router.post('/chatbot/pedidos/propuestas', verificarToken, verificarAdministrador, permisoChatbot, permisoPreparar, prepararPropuestaChatbotController);
+router.delete('/chatbot/conversaciones/:conversationId/propuestas/:id', verificarToken, cancelarPropuestaChatbotController);
+router.delete('/chatbot/conversaciones/:id', verificarToken, cerrarChatbotController);
+
+router.use('/chatbot', (error, req, res, next) => {
+  if (res.destroyed || req.signalChatbot?.aborted) return;
+  if (res.headersSent) return next(error);
+
+  const { message, statusCode, code } = error instanceof AppError
+    ? error : new AppError('No se pudo procesar la consulta del asistente.', 503);
   return res.status(statusCode).json({
     type: 'error',
     message,
