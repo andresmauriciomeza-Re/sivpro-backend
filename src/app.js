@@ -22,6 +22,9 @@ import comprasRouter from './routes/compras.routes.js';
 import parametrosCostosRouter from './routes/parametrosCostos.routes.js';
 import eventosRouter from './routes/eventos.routes.js';
 import { emitirCambio } from './services/eventos.service.js';
+import eventosRouter from './routes/eventos.routes.js';
+import chatbotRouter from './routes/chatbot.routes.js';
+import { emitirCambio } from './services/eventos.service.js';
 
 const app = express();
 
@@ -107,6 +110,7 @@ app.use('/api', ordenesCompraRouter);
 app.use('/api', comprasRouter);
 app.use('/api', parametrosCostosRouter);
 app.use('/api', eventosRouter);
+app.use('/api', chatbotRouter);
 
 app.use((req, res) => {
   res.status(404).json({
