@@ -5,6 +5,8 @@ import {
   anularVentaController,
   cancelarVentaClienteController,
   confirmarPagoVentaController,
+  descargarComprobanteVentaController,
+  enviarComprobanteVentaController,
   crearVentaClienteController,
   crearVentaPanelController,
   listarMisVentasController,
@@ -36,6 +38,8 @@ router.get('/ventas/mias/:id', verificarToken, obtenerMiVentaController);
 router.post('/ventas/panel', verificarToken, permisoVentas('Crear'), crearVentaPanelController);
 router.get('/ventas', verificarToken, permisoVentas('Ver'), listarVentasController);
 router.get('/ventas/:id', verificarToken, permisoVentas('Ver'), obtenerVentaController);
+router.get('/ventas/:id/tirilla', verificarToken, permisoVentas('Ver'), descargarComprobanteVentaController);
+router.post('/ventas/:id/tirilla/correo', verificarToken, permisoVentas('Ver'), permisoVentas('Editar'), enviarComprobanteVentaController);
 router.get('/ventas/:id/pagos', verificarToken, permisoVentas('Ver'), obtenerPagosVentaController);
 router.patch('/ventas/:id/pagos/:idPago/confirmacion', verificarToken, permisoVentas('Editar'), confirmarPagoVentaController);
 router.patch('/ventas/:id/verificacion', verificarToken, permisoVentas('Editar'), verificarVentaController);

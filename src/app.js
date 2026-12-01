@@ -64,6 +64,7 @@ function recursoModificado(ruta) {
   const [primero = '', segundo, tercero] = ruta.toLowerCase().split('/').filter(Boolean);
   // De /auth solo la edición del propio perfil cambia datos que otros ven.
   if (primero === 'auth') return segundo === 'perfil' ? { recurso: 'usuarios', id: null } : null;
+  if (primero === 'ventas' && tercero === 'tirilla') return null;
   const recurso = RECURSOS_CON_AVISO.get(primero);
   if (!recurso) return null;
   // En estas rutas el :id es el documento de la persona (dato personal), y en

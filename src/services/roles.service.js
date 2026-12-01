@@ -309,7 +309,24 @@ export async function crearRol(body) {
   });
 }
 
-export async function editarRol(idRol, body) {
+async function protegerRolPropio(client, idRol, idSolicitante) {
+  if (idSolicitante == null) return;
+  const { rows: [resultado] } = await client.query(
+    `SELECT EXISTS (
+       SELECT 1 FROM tb_usuarios WHERE id_usuario = $1 AND id_rol = $2
+       UNION ALL
+       SELECT 1
+       FROM tb_empleado e
+       JOIN tb_contratacion_empleado ce ON ce.id_empleado = e.id_empleado AND ${contratoVigenteSql('ce')}
+       JOIN tb_empleado_roles er ON er.id_contrato = ce.id_contrato
+       WHERE e.id_usuario = $1 AND er.id_rol = $2
+     ) AS asignado`,
+    [idSolicitante, idRol]
+  );
+  if (resultado.asignado) throw new AppError('No puedes modificar un cargo asignado a tu cuenta.', 403);
+}
+
+export async function editarRol(idRol, body, idSolicitante) {
   idRol = validarIdRol(idRol);
   return transaction(async client => {
     await bloquearCambiosDeRoles(client);
@@ -317,12 +334,11 @@ export async function editarRol(idRol, body) {
     if (esRolBase(rol.nombre)) {
       throw new AppError('Este rol base no se puede editar', 403);
     }
-    if (rol.estado) {
-      throw new AppError('Desactiva el rol antes de editarlo', 403);
-    }
+    await protegerRolPropio(client, idRol, idSolicitante);
+    if (!rol.estado) throw new AppError('Activa el rol antes de editarlo.', 409);
     const datos = await datosRolDesdeBody(client, body);
-    if (datos.activo) {
-      throw new AppError('El rol debe permanecer inactivo mientras se edita. Actívalo después desde su estado.', 400);
+    if (!datos.activo) {
+      throw new AppError('Desactiva el rol desde su acción de estado.', 400);
     }
     await validarNombreUnico(client, datos.nombre, idRol);
     await validarNoQuitarPermisosAdministrador(client, rol, datos.accesos);
@@ -338,12 +354,13 @@ export async function editarRol(idRol, body) {
   });
 }
 
-export async function cambiarEstadoRol(idRol, estado) {
+export async function cambiarEstadoRol(idRol, estado, idSolicitante) {
   idRol = validarIdRol(idRol);
   if (typeof estado !== 'boolean') throw new AppError('El estado debe ser activo o inactivo.', 400);
   return transaction(async client => {
     await bloquearCambiosDeRoles(client);
     const rol = await obtenerRol(client, idRol, true);
+    await protegerRolPropio(client, idRol, idSolicitante);
     if (esRolBase(rol.nombre) && !estado) throw new AppError('No se puede desactivar un rol base.', 403);
     const totalAntes = await contarUsuariosConAccesoTotal(client);
     await client.query('UPDATE tb_roles SET estado = $1 WHERE id_rol = $2', [estado, idRol]);
@@ -353,12 +370,14 @@ export async function cambiarEstadoRol(idRol, estado) {
   });
 }
 
-export async function eliminarRol(idRol) {
+export async function eliminarRol(idRol, idSolicitante) {
   idRol = validarIdRol(idRol);
   return transaction(async client => {
     await bloquearCambiosDeRoles(client);
     const rol = await obtenerRol(client, idRol, true);
+    await protegerRolPropio(client, idRol, idSolicitante);
     if (esRolBase(rol.nombre)) throw new AppError('No se puede eliminar un rol base.', 403);
+    if (!rol.estado) throw new AppError('Activa el rol antes de eliminarlo.', 409);
     const asignados = await client.query(`
       SELECT COUNT(DISTINCT id_usuario)::int AS cantidad FROM (
         SELECT id_usuario FROM tb_usuarios WHERE id_rol = $1

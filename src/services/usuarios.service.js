@@ -93,7 +93,8 @@ export async function eliminarUsuario(idObjetivo, idSolicitante) {
     throw new AppError('La cuenta de super administrador no se puede eliminar.', 403);
   }
 
-  if (objetivo.estado) await protegerUltimoAdministrador(idObjetivo);
+  if (!objetivo.estado) throw new AppError('Activa el usuario antes de eliminarlo.', 409);
+  await protegerUltimoAdministrador(idObjetivo);
 
   const { rows: asociados } = await query(CONSULTA_ASOCIADOS, [idObjetivo]);
   const ventas = Number(asociados[0].ventas);
@@ -170,6 +171,8 @@ export async function listarClientes() {
            u.tipo_documento, u.nombre, u.correo, u.telefono,
            u.estado AS usuario_estado, u.id_rol, r.nombre AS rol,
            r.estado AS rol_estado,
+           (u.id_usuario::text = NULLIF($1, '') OR LOWER(TRIM(r.nombre)) <> 'cliente'
+            OR EXISTS (SELECT 1 FROM tb_empleado e WHERE e.id_usuario = u.id_usuario)) AS cuenta_protegida,
            (SELECT COUNT(*)::int
               FROM tb_venta v
              WHERE v.id_cliente = c.id_cliente
@@ -178,7 +181,7 @@ export async function listarClientes() {
     JOIN tb_usuarios u ON u.id_usuario = c.id_usuario
     JOIN tb_roles r ON r.id_rol = u.id_rol
     ORDER BY u.nombre, c.id_cliente
-  `, []);
+  `, [superAdminId()]);
   return rows;
 }
 
@@ -250,19 +253,49 @@ export async function crearCliente(datos) {
   return { mensaje: 'Cliente creado correctamente.' };
 }
 
+async function bloquearClienteGestionable(client, id) {
+  const { rows: [usuario] } = await client.query(
+    `SELECT u.estado, u.correo, u.telefono, (u.contrasena IS NOT NULL) AS tiene_contrasena, r.nombre AS rol,
+            EXISTS (SELECT 1 FROM tb_empleado e WHERE e.id_usuario = u.id_usuario) AS es_empleado
+       FROM tb_usuarios u JOIN tb_roles r ON r.id_rol = u.id_rol
+      WHERE u.id_usuario = $1 FOR UPDATE OF u`,
+    [id]
+  );
+  if (!usuario) throw new AppError('Cliente no encontrado.', 404);
+  const { rows: [cliente] } = await client.query(
+    'SELECT id_cliente, estado FROM tb_cliente WHERE id_usuario = $1 FOR UPDATE',
+    [id]
+  );
+  if (!cliente) throw new AppError('Cliente no encontrado.', 404);
+  if (!usuario.estado || !cliente.estado) throw new AppError('Activa el cliente primero.', 409);
+  if (esSuperAdminId(id) || usuario.es_empleado || usuario.rol.trim().toLowerCase() !== 'cliente') {
+    throw new AppError('Esta cuenta está protegida y solo puede editarse desde su perfil.', 403);
+  }
+  return { ...cliente, usuario };
+}
+
 export async function editarCliente(id, datos) {
   try {
-    const { rows: correoExistente } = await query(
-      'SELECT 1 FROM tb_usuarios WHERE LOWER(correo) = LOWER($1) AND id_usuario <> $2',
-      [datos.correo, String(id)]
-    );
-    if (correoExistente.length) throw new AppError('Este correo ya está registrado en otra cuenta.', 409);
-    const { rowCount } = await query(
-      `UPDATE tb_usuarios u SET nombre = $1, correo = $2, telefono = $3
-       WHERE u.id_usuario = $4 AND EXISTS (SELECT 1 FROM tb_cliente c WHERE c.id_usuario = u.id_usuario)`,
-      [normalizarNombre(datos.nombre), datos.correo, datos.telefono, String(id)]
-    );
-    if (!rowCount) throw new AppError('Cliente no encontrado.', 404);
+    await transaction(async (client) => {
+      const { usuario } = await bloquearClienteGestionable(client, String(id));
+      if (datos.correo == null && usuario.correo) throw new AppError('El correo es obligatorio para esta cuenta.', 400);
+      if (datos.telefono == null && usuario.telefono) throw new AppError('El teléfono es obligatorio para esta cuenta.', 400);
+      const { rows: correoExistente } = await client.query(
+        'SELECT 1 FROM tb_usuarios WHERE LOWER(correo) = LOWER($1) AND id_usuario <> $2',
+        [datos.correo, String(id)]
+      );
+      if (correoExistente.length) throw new AppError('Este correo ya está registrado en otra cuenta.', 409);
+      const hashTemporal = datos.correo && !usuario.tiene_contrasena
+        ? await bcrypt.hash(randomBytes(48).toString('base64url'), 10)
+        : null;
+      await client.query(
+        `UPDATE tb_usuarios
+            SET nombre = $1, correo = $2, telefono = $3, contrasena = COALESCE($5, contrasena),
+                token_version = token_version + CASE WHEN correo IS DISTINCT FROM $2 THEN 1 ELSE 0 END
+          WHERE id_usuario = $4`,
+        [normalizarNombre(datos.nombre), datos.correo, datos.telefono, String(id), hashTemporal]
+      );
+    });
   } catch (error) {
     if (error.code === '23505' && error.constraint === 'tb_usuarios_correo_key') {
       throw new AppError('Este correo ya está registrado en otra cuenta.', 409);
@@ -270,6 +303,27 @@ export async function editarCliente(id, datos) {
     throw mapearErrorCliente(error);
   }
   return { mensaje: 'Cliente actualizado correctamente.' };
+}
+
+export async function eliminarCliente(id, idSolicitante) {
+  id = String(id);
+  if (id === String(idSolicitante)) throw new AppError('No puedes eliminar tu propia cuenta.', 403);
+  try {
+    await transaction(async (client) => {
+      const cliente = await bloquearClienteGestionable(client, id);
+      const { rows: [historial] } = await client.query(
+        'SELECT EXISTS (SELECT 1 FROM tb_venta WHERE id_cliente = $1) AS tiene_ventas',
+        [cliente.id_cliente]
+      );
+      if (historial.tiene_ventas) throw new AppError('Este cliente tiene historial de pedidos. Puedes desactivarlo para conservar sus ventas.', 409);
+      await client.query('DELETE FROM tb_cliente WHERE id_cliente = $1', [cliente.id_cliente]);
+      await client.query('DELETE FROM tb_usuarios WHERE id_usuario = $1', [id]);
+    });
+  } catch (error) {
+    if (error.code === '23503') throw new AppError('Este cliente tiene registros asociados y no se puede eliminar.', 409);
+    throw error;
+  }
+  return { mensaje: 'Cliente eliminado correctamente.' };
 }
 
 export async function cambiarEstadoUsuario(id, estado, idSolicitante) {
@@ -309,6 +363,7 @@ export async function cambiarEstadoCliente(id, estado, idSolicitante) {
     throw new AppError('No se puede desactivar la cuenta de Gloria.', 403);
   }
   await transaction(async (client) => {
+    await client.query('SELECT id_usuario FROM tb_usuarios WHERE id_usuario = $1 FOR UPDATE', [idObjetivo]);
     await client.query('UPDATE tb_cliente SET estado = $1 WHERE id_usuario = $2', [estado, idObjetivo]);
     if (!rows[0].es_empleado) {
       await client.query(

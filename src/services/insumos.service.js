@@ -8,6 +8,11 @@ const COLUMNAS_INSUMO = `
   i.id_insumo, i.id_categoria_insumo, i.nombre, i.tipo, i.unidad_medida,
   i.peso_medida, i.stock_actual, i.stock_minimo, i.stock_maximo, i.costo_unitario,
   i.costo_maximo, i.iva, i.descripcion, i.tiempo_preparacion, i.estado,
+  to_jsonb(i)->>'presentacion_compra' AS presentacion_compra,
+  to_jsonb(i)->>'unidades_por_paquete' AS unidades_por_paquete,
+  to_jsonb(i)->>'stock_minimo_unidades' AS stock_minimo_unidades,
+  to_jsonb(i)->>'stock_maximo_observado' AS stock_maximo_observado,
+  to_jsonb(i)->>'historial_stock_desde' AS historial_stock_desde,
   c.nombre AS categoria_nombre`;
 
 const COLUMNAS_FICHA = `
@@ -31,6 +36,9 @@ function mapearError(error, { nombre, eliminando = false } = {}) {
     return new AppError('Los datos del insumo no cumplen las reglas de la base de datos.', 400);
   }
   if (error?.code === '22P02') return new AppError('Los datos enviados no son válidos.', 400);
+  if (error?.code === '42703' && error?.column === undefined && error.message?.includes('presentacion_compra')) {
+    return new AppError('La configuración de presentaciones requiere aplicar la migración de inventario.', 503);
+  }
   console.error('Error de base de datos en operación de insumos:', error?.code, error?.constraint);
   console.error(error);
   return new AppError('No se pudo completar la operación de insumos.', 503);
@@ -109,6 +117,11 @@ function mapearInsumo(row, fichaVigente) {
     stock_actual: Number(row.stock_actual),
     stock_minimo: Number(row.stock_minimo),
     stock_maximo: Number(row.stock_maximo),
+    presentacion_compra: row.presentacion_compra ?? null,
+    unidades_por_paquete: numeroONull(row.unidades_por_paquete),
+    stock_minimo_unidades: numeroONull(row.stock_minimo_unidades),
+    stock_maximo_observado: numeroONull(row.stock_maximo_observado),
+    historial_stock_desde: row.historial_stock_desde ?? null,
     costo_unitario: Number(row.costo_unitario),
     costo_maximo: numeroONull(row.costo_maximo),
     iva: Number(row.iva),
@@ -119,6 +132,28 @@ function mapearInsumo(row, fichaVigente) {
   };
   if (row.tipo === 'Producto insumo') insumo.ficha_vigente = fichaVigente;
   return insumo;
+}
+
+async function guardarConfiguracionCompra(client, id, configuracion, peso, unidad) {
+  if (!(peso > 0) || (unidad === 'und' && peso !== 1)) {
+    throw new AppError('Indica un contenido positivo por unidad. Para «und», el contenido debe ser 1.', 400);
+  }
+  const { presentacion_compra, unidades_por_paquete, stock_minimo_unidades } = configuracion;
+  await client.query(
+    `UPDATE tb_insumo
+        SET presentacion_compra = $2, unidades_por_paquete = $3,
+            stock_minimo_unidades = $4, stock_minimo = $4::numeric * peso_medida
+      WHERE id_insumo = $1`,
+    [id, presentacion_compra, unidades_por_paquete, stock_minimo_unidades]
+  );
+  await client.query(
+    `INSERT INTO tb_insumo_presentacion (id_insumo, presentacion, unidades_base, estado)
+     SELECT id_insumo, presentacion_compra, unidades_por_paquete * peso_medida, TRUE
+       FROM tb_insumo WHERE id_insumo = $1
+     ON CONFLICT (id_insumo, presentacion) DO UPDATE
+       SET unidades_base = EXCLUDED.unidades_base, estado = TRUE`,
+    [id]
+  );
 }
 
 async function validarCategoriaActiva(client, idCategoria) {
@@ -301,6 +336,9 @@ export async function crearInsumo(datos) {
         ]
       );
       const idInsumo = Number(rows[0].id_insumo);
+      if (datos.presentacion_compra) {
+        await guardarConfiguracionCompra(client, idInsumo, datos, datos.peso_medida, datos.unidad_medida);
+      }
       let ordenProduccion = null;
       if (datos.tipo === 'Producto insumo') {
         const idFicha = await insertarFichaProductoInsumo(client, idInsumo, datos.ficha, totalFicha);
@@ -354,14 +392,19 @@ export async function actualizarInsumo(idInsumo, datos) {
   try {
     return await transaction(async (client) => {
       const { rows } = await client.query(
-        `SELECT id_insumo, id_categoria_insumo, nombre, tipo, unidad_medida, stock_actual
-           FROM tb_insumo
+        `SELECT id_insumo, id_categoria_insumo, nombre, tipo, unidad_medida, estado, stock_actual, peso_medida,
+                to_jsonb(i)->>'presentacion_compra' AS presentacion_compra,
+                to_jsonb(i)->>'unidades_por_paquete' AS unidades_por_paquete,
+                to_jsonb(i)->>'stock_minimo_unidades' AS stock_minimo_unidades,
+                to_jsonb(i)->>'stock_maximo_observado' AS stock_maximo_observado
+           FROM tb_insumo i
           WHERE id_insumo = $1
           FOR UPDATE`,
         [idInsumo]
       );
       const actual = rows[0];
       if (!actual) throw new AppError('Insumo no encontrado.', 404);
+      if (!actual.estado) throw new AppError('Activa el insumo antes de editarlo.', 409);
       if (datos.tipo !== undefined && datos.tipo !== actual.tipo) {
         throw new AppError('El tipo de insumo no se puede cambiar.', 400);
       }
@@ -381,11 +424,19 @@ export async function actualizarInsumo(idInsumo, datos) {
            ) AS en_ficha`,
           [idInsumo]
         );
-        if (Number(actual.stock_actual) !== 0 || usoRows[0].en_ficha) {
-          throw new AppError('No se puede cambiar la unidad: el insumo tiene stock o está en una ficha técnica', 409);
+        if (Number(actual.stock_actual) !== 0 || Number(actual.stock_maximo_observado) > 0 || usoRows[0].en_ficha) {
+          throw new AppError('No se puede cambiar la unidad: el insumo tiene saldos registrados o está en una ficha técnica.', 409);
         }
       }
       if (datos.nombre !== undefined) await validarNombreUnico(client, datos.nombre, idInsumo);
+
+      const peso = datos.peso_medida === undefined ? Number(actual.peso_medida) : datos.peso_medida;
+      const unidad = datos.unidad_medida ?? actual.unidad_medida;
+      const actualizarConfiguracion = datos.presentacion_compra || (actual.presentacion_compra &&
+        (datos.peso_medida !== undefined || datos.stock_minimo !== undefined || datos.unidad_medida !== undefined));
+      if (actualizarConfiguracion && (actual.tipo !== 'Insumo' || !(peso > 0) || (unidad === 'und' && peso !== 1))) {
+        throw new AppError('La presentación requiere un insumo con contenido por unidad válido.', 400);
+      }
 
       const cambios = {};
       for (const campo of ['nombre', 'id_categoria_insumo', 'unidad_medida', 'stock_minimo', 'descripcion']) {
@@ -399,6 +450,14 @@ export async function actualizarInsumo(idInsumo, datos) {
       if (Object.keys(cambios).length) {
         const asignaciones = Object.keys(cambios).map((campo, indice) => `${campo} = $${indice + 2}`).join(', ');
         await client.query(`UPDATE tb_insumo SET ${asignaciones} WHERE id_insumo = $1`, [idInsumo, ...Object.values(cambios)]);
+      }
+      if (actualizarConfiguracion) {
+        const configuracion = datos.presentacion_compra ? datos : {
+          presentacion_compra: actual.presentacion_compra,
+          unidades_por_paquete: actual.unidades_por_paquete,
+          stock_minimo_unidades: datos.stock_minimo === undefined ? actual.stock_minimo_unidades : datos.stock_minimo / peso,
+        };
+        await guardarConfiguracionCompra(client, idInsumo, configuracion, peso, unidad);
       }
       return await obtenerInsumoEnConexion(client, idInsumo);
     });
@@ -424,11 +483,12 @@ export async function eliminarInsumo(idInsumo) {
   try {
     return await transaction(async (client) => {
       const { rows } = await client.query(
-        'SELECT id_insumo, nombre, tipo FROM tb_insumo WHERE id_insumo = $1 FOR UPDATE',
+        'SELECT id_insumo, nombre, tipo, estado FROM tb_insumo WHERE id_insumo = $1 FOR UPDATE',
         [idInsumo]
       );
       const actual = rows[0];
       if (!actual) throw new AppError('Insumo no encontrado.', 404);
+      if (!actual.estado) throw new AppError('Activa el insumo antes de eliminarlo.', 409);
       nombre = actual.nombre;
 
       const { rows: fichasPropias } = await client.query(

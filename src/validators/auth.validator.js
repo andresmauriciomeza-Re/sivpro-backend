@@ -269,9 +269,9 @@ export function validarEdicionCliente(req, res, next) {
   if (nombre.length < MIN_NOMBRE || nombre.length > MAX_NOMBRE || !REGEX_NOMBRE.test(nombre)) {
     throw new AppError(MENSAJES.nombre, 400);
   }
-  const correo = validarFormatoCorreo(body.correo);
-  const telefono = typeof body.telefono === 'string' ? body.telefono.replace(/\s+/g, '') : '';
-  if (!REGEX_TELEFONO.test(telefono)) throw new AppError(MENSAJES.telefono, 400);
+  const correo = body.correo === null ? null : validarFormatoCorreo(body.correo);
+  const telefono = body.telefono === null ? null : typeof body.telefono === 'string' ? body.telefono.replace(/\s+/g, '') : '';
+  if (telefono !== null && !REGEX_TELEFONO.test(telefono)) throw new AppError(MENSAJES.telefono, 400);
   req.body = { nombre, correo, telefono };
   next();
 }

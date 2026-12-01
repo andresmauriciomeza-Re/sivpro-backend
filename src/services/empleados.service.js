@@ -450,6 +450,7 @@ async function contarCargosDelContrato(client, idContrato) {
        FROM tb_empleado_roles er
        JOIN tb_roles r ON r.id_rol = er.id_rol
       WHERE er.id_contrato = $1
+        AND r.estado = TRUE
         AND LOWER(TRIM(r.nombre)) NOT IN ('empleado', 'cliente', 'administrador')`,
     [idContrato]
   );
@@ -502,130 +503,68 @@ async function nuevaContratacionEn(client, idEmpleado, { fechaInicio, fechaFinal
   return filas[0].id_contrato;
 }
 
-/**
- * PUT /empleados/:id: SOLO cargos, estado y fecha final, y únicamente de un
- * empleado INACTIVO (los datos de la persona se editan desde el Perfil de cada
- * quien). Si hay contratación abierta se edita esa; si no la hay y el estado
- * queda en Activo, se registra una nueva con inicio = hoy (hora de Bogotá),
- * cargos elegidos y fecha final indicada, con la misma lógica de "Nueva
- * contratación" (cierre automático de la anterior si aplica).
- */
-export async function editarEmpleado(idEmpleado, datos) {
+/** Edita el contrato abierto de un empleado activo. Los datos personales se gestionan en Perfil. */
+export async function editarEmpleado(idEmpleado, datos, idSolicitante) {
   const tocaContrato = datos.cargos !== undefined || datos.fechaFinal !== undefined;
-  const activando = datos.estado === true;
-  const hoy = fechaHoraBogota().fecha;
-
   const { rolCliente } = await resolverRolesBase();
   const idsCargos = datos.cargos !== undefined ? await resolverCargos(datos.cargos) : null;
 
   await transaction(async (client) => {
     const empleado = await bloquearEmpleado(client, idEmpleado);
     const documento = String(empleado.id_usuario);
-    const esSuper = esSuperAdminId(documento);
+    if (!empleado.estado) throw new AppError('Activa al empleado antes de editar su contrato.', 409);
+    if (documento === String(idSolicitante)) throw new AppError('No puedes editar tu propio contrato.', 403);
+    if (esSuperAdminId(documento)) throw new AppError(MENSAJE_SUPER_ADMIN_CONTRATO, 403);
+    if (datos.estado === false) throw new AppError('Desactiva al empleado desde su acción de estado.', 409);
+    if (!tocaContrato) return;
 
-    if (empleado.estado) {
-      throw new AppError(
-        'Solo puedes editar cargos, estado y fecha final de un empleado inactivo. Desactívalo primero.',
-        403
-      );
-    }
-    if (datos.estado === false && esSuper) {
-      throw new AppError(MENSAJE_SUPER_ADMIN_ESTADO, 403);
-    }
-
-    const { rows: abiertas } = await client.query(
+    const { rows: [contrato] } = await client.query(
       `SELECT ce.id_contrato,
               to_char(ce.fecha_inicio, 'YYYY-MM-DD') AS fecha_inicio,
               to_char(ce.fecha_final, 'YYYY-MM-DD') AS fecha_final
          FROM tb_contratacion_empleado ce
         WHERE ce.id_empleado = $1 AND ${contratoAbiertoSql('ce')}
         ORDER BY ce.fecha_inicio DESC, ce.id_contrato DESC
-        LIMIT 1
-        FOR UPDATE`,
+        LIMIT 1 FOR UPDATE`,
       [idEmpleado]
     );
-    const contrato = abiertas[0] ?? null;
-
-    if (esSuper && (tocaContrato || (activando && !contrato))) {
-      throw new AppError(MENSAJE_SUPER_ADMIN_CONTRATO, 403);
+    if (!contrato) throw new AppError('El empleado no tiene una contratación abierta.', 409);
+    const fechaFinal = datos.fechaFinal === undefined ? contrato.fecha_final : datos.fechaFinal;
+    if (fechaFinal && (fechaFinal < contrato.fecha_inicio || fechaFinal < fechaHoraBogota().fecha)) {
+      throw new AppError('La fecha final debe ser igual o posterior al inicio del contrato y a hoy.', 400);
     }
-    // Sin contratación abierta, los cargos y la fecha final solo se pueden
-    // guardar creando una contratación nueva, que es lo que pasa al activar.
-    if (!contrato && tocaContrato && !activando) {
-      throw new AppError(
-        'Este empleado no tiene una contratación abierta. Actívalo para registrar una nueva contratación con esos cargos.',
-        400
-      );
-    }
-
-    if (contrato) {
-      const fechaInicio = contrato.fecha_inicio;
-      const fechaFinal = datos.fechaFinal === undefined ? (contrato.fecha_final ?? '') : datos.fechaFinal;
-      if (fechaFinal && fechaFinal < fechaInicio) {
-        throw new AppError('La fecha final no puede ser anterior a la fecha de inicio.', 400);
-      }
-      if (activando) {
-        if (fechaFinal && fechaFinal < hoy) {
-          throw new AppError('La fecha final no puede ser anterior a hoy.', 400);
-        }
-        const cargosActuales = idsCargos ?? await contarCargosDelContrato(client, contrato.id_contrato);
-        if (!cargosActuales.length) {
-          throw new AppError('Debe tener al menos un cargo para activar al empleado.', 400);
-        }
-      }
-
-      if (tocaContrato) {
-        await client.query(
-          `UPDATE tb_contratacion_empleado
-              SET fecha_inicio = $1::date, fecha_final = NULLIF($2, '')::date
-            WHERE id_contrato = $3`,
-          [fechaInicio, fechaFinal, contrato.id_contrato]
-        );
-        if (idsCargos) {
-          await reemplazarRoles(client, contrato.id_contrato, [rolCliente, ...idsCargos]);
-        }
-      }
-    } else if (activando) {
-      // Empleado inactivo sin contratación abierta: se reactiva creando una
-      // contratación nueva con inicio = hoy (hora de Bogotá).
-      const fechaFinal = datos.fechaFinal ?? '';
-      if (fechaFinal && fechaFinal < hoy) {
-        throw new AppError('La fecha final no puede ser anterior a hoy.', 400);
-      }
-      const cargosNuevos = idsCargos ?? [];
-      if (!cargosNuevos.length) {
-        throw new AppError('Debe tener al menos un cargo para activar al empleado.', 400);
-      }
-      await nuevaContratacionEn(client, idEmpleado, {
-        fechaInicio: hoy,
-        fechaFinal,
-        idsCargos: cargosNuevos,
-        rolCliente,
-        esSuper,
-      });
-    }
-
-    if (datos.estado !== undefined) {
-      await client.query('UPDATE tb_empleado SET estado = $1 WHERE id_empleado = $2', [datos.estado, idEmpleado]);
-    }
+    if (idsCargos && !idsCargos.length) throw new AppError('El empleado activo debe tener al menos un cargo.', 400);
+    await client.query(
+      "UPDATE tb_contratacion_empleado SET fecha_final = NULLIF($1, '')::date WHERE id_contrato = $2",
+      [fechaFinal, contrato.id_contrato]
+    );
+    if (idsCargos) await reemplazarRoles(client, contrato.id_contrato, [rolCliente, ...idsCargos]);
   });
 
   return { mensaje: 'Empleado actualizado.', correoEnviado: null };
 }
 
-/** PATCH /empleados/:id/estado: activa o desactiva la ficha. No toca la cuenta
- *  (tb_usuarios.estado): el empleado inactivo sigue entrando como Cliente. */
-export async function cambiarEstadoEmpleado(idEmpleado, estado) {
-  const { rows } = await query(
-    'SELECT id_usuario FROM tb_empleado WHERE id_empleado = $1',
-    [idEmpleado]
-  );
-  if (!rows[0]) throw new AppError('Empleado no encontrado.', 404);
-  if (!estado && esSuperAdminId(rows[0].id_usuario)) {
-    throw new AppError(MENSAJE_SUPER_ADMIN_ESTADO, 403);
-  }
-  await query('UPDATE tb_empleado SET estado = $1 WHERE id_empleado = $2', [estado, idEmpleado]);
-  return { mensaje: estado ? 'Empleado activado.' : 'Empleado desactivado.' };
+/** Cambia la ficha del empleado y conserva su cuenta de cliente. */
+export async function cambiarEstadoEmpleado(idEmpleado, estado, idSolicitante) {
+  return transaction(async (client) => {
+    const empleado = await bloquearEmpleado(client, idEmpleado);
+    const documento = String(empleado.id_usuario);
+    if (documento === String(idSolicitante)) throw new AppError('No puedes cambiar el estado de tu propio contrato.', 403);
+    if (!estado && esSuperAdminId(documento)) throw new AppError(MENSAJE_SUPER_ADMIN_ESTADO, 403);
+    if (estado && !empleado.estado) {
+      const { rows: [contrato] } = await client.query(
+        `SELECT ce.id_contrato FROM tb_contratacion_empleado ce
+          WHERE ce.id_empleado = $1 AND ${contratoVigenteSql('ce')}
+          ORDER BY ce.fecha_inicio DESC, ce.id_contrato DESC LIMIT 1 FOR UPDATE`,
+        [idEmpleado]
+      );
+      if (!contrato || !(await contarCargosDelContrato(client, contrato.id_contrato))) {
+        throw new AppError('Registra una contratación vigente con al menos un cargo activo.', 409);
+      }
+    }
+    await client.query('UPDATE tb_empleado SET estado = $1 WHERE id_empleado = $2', [estado, idEmpleado]);
+    return { mensaje: estado ? 'Empleado activado.' : 'Empleado desactivado.' };
+  });
 }
 
 /**
@@ -633,12 +572,15 @@ export async function cambiarEstadoEmpleado(idEmpleado, estado) {
  * (vigentes o por empezar) se cierran solas con fecha_final = nuevo inicio − 1 día;
  * si eso dejaría la fecha final antes de su inicio, 400. Las ya cerradas no se tocan.
  */
-export async function crearContratacion(idEmpleado, datos) {
+export async function crearContratacion(idEmpleado, datos, idSolicitante) {
   const { rolCliente } = await resolverRolesBase();
   const idsCargos = await resolverCargos(datos.cargos);
 
   await transaction(async (client) => {
     const empleado = await bloquearEmpleado(client, idEmpleado);
+    if (String(empleado.id_usuario) === String(idSolicitante)) {
+      throw new AppError('No puedes cambiar tu propia contratación.', 403);
+    }
     const esSuper = esSuperAdminId(empleado.id_usuario);
     if (esSuper && (!datos.estado || datos.fechaFinal)) {
       throw new AppError(MENSAJE_SUPER_ADMIN_CONTRATO, 403);

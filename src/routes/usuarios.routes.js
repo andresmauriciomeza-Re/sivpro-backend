@@ -4,6 +4,7 @@ import { verificarToken } from '../middlewares/auth.js';
 import { requierePermiso } from '../middlewares/permisos.js';
 import { validarAltaCliente, validarEdicionCliente } from '../validators/auth.validator.js';
 import {
+  borrarCliente,
   borrarUsuario,
   buscarClientesPorNombreControlador,
   cambiarEstadoClienteControlador,
@@ -27,6 +28,7 @@ router.patch('/usuarios/:id/estado', verificarToken, requierePermiso({
 
 router.post('/clientes', verificarToken, requierePermiso({ modulo: 'Ventas', nombre: 'Clientes', privilegio: 'Crear', mensaje: 'No tienes permiso para crear clientes.' }), validarAltaCliente, crearClienteControlador);
 router.put('/clientes/:id', verificarToken, requierePermiso({ modulo: 'Ventas', nombre: 'Clientes', privilegio: 'Editar', mensaje: 'No tienes permiso para editar clientes.' }), validarEdicionCliente, editarClienteControlador);
+router.delete('/clientes/:id', verificarToken, requierePermiso({ modulo: 'Ventas', nombre: 'Clientes', privilegio: 'Eliminar', mensaje: 'No tienes permiso para eliminar clientes.' }), borrarCliente);
 router.patch('/clientes/:id/estado', verificarToken, requierePermiso({ modulo: 'Ventas', nombre: 'Clientes', privilegio: 'Editar', mensaje: 'No tienes permiso para editar clientes.' }), (req, res, next) => {
   if (typeof req.body?.estado !== 'boolean') return next(new AppError('El estado debe ser activo o inactivo.', 400));
   next();

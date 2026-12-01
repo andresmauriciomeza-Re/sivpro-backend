@@ -6,13 +6,13 @@ import { convertirUnidad, redondearDosDecimales } from './insumos.js';
  * Compra. Debe coincidir con el frontend (`shared/utils/unidades.ts`) y con
  * los CHECK de la base de datos.
  */
-export const UNIDADES_COMPRA = new Set(['kg', 'g', 'lt', 'ml', 'und', 'paq', 'paca', 'caja', 'bolsa', 'sixpack']);
+export const UNIDADES_COMPRA = new Set(['kg', 'g', 'lt', 'ml', 'und', 'paq', 'paca', 'caja', 'bolsa', 'sixpack', 'individual', 'docena']);
 
 /**
  * Presentaciones de compra que requieren un factor de conversión configurado
  * por insumo ("1 paca de arroz = 20 kg"). No son unidades base de inventario.
  */
-export const PRESENTACIONES_COMPRA = ['paq', 'paca', 'caja', 'bolsa', 'sixpack'];
+export const PRESENTACIONES_COMPRA = ['paq', 'paca', 'caja', 'bolsa', 'sixpack', 'individual', 'docena'];
 
 /**
  * Tratamiento de IVA por línea (reemplaza el booleano global iva_incluido):

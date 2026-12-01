@@ -67,6 +67,31 @@ function numeroPositivo(valor, campo) {
   return resultado;
 }
 
+const UNIDADES_POR_PRESENTACION = new Map([['individual', 1], ['sixpack', 6], ['docena', 12]]);
+
+function validarConfiguracionCompra(entrada) {
+  if (entrada.presentacion_compra === undefined) {
+    if (entrada.unidades_por_paquete !== undefined || entrada.stock_minimo_unidades !== undefined) {
+      throw new AppError('Selecciona una presentación de compra.', 400);
+    }
+    return {};
+  }
+  const presentacion = entrada.presentacion_compra;
+  if (!UNIDADES_POR_PRESENTACION.has(presentacion) && presentacion !== 'paq') {
+    throw new AppError('La presentación de compra no es válida.', 400);
+  }
+  const predeterminada = UNIDADES_POR_PRESENTACION.get(presentacion);
+  const unidades = entrada.unidades_por_paquete === undefined && predeterminada
+    ? predeterminada
+    : enteroPositivo(entrada.unidades_por_paquete, 'unidades_por_paquete');
+  if (unidades > 2147483647 || (predeterminada && unidades !== predeterminada)) {
+    throw new AppError('La cantidad de unidades no corresponde a la presentación.', 400);
+  }
+  const minimo = numero(entrada.stock_minimo_unidades, 'stock_minimo_unidades');
+  if (minimo < 0) throw new AppError('El stock mínimo no puede ser negativo.', 400);
+  return { presentacion_compra: presentacion, unidades_por_paquete: unidades, stock_minimo_unidades: minimo };
+}
+
 /**
  * Peso de medida del insumo: cantidad exacta de una unidad del insumo
  * (ej. 1200 g). Obligatorio al crear un tipo 'Insumo'; en la edición se
@@ -119,6 +144,7 @@ export function validarCrearInsumo(body) {
     datos.costo_unitario = entrada.costo_unitario === undefined ? 0 : numero(entrada.costo_unitario, 'costo_unitario');
     datos.iva = entrada.iva === undefined ? 0 : numero(entrada.iva, 'iva');
     datos.peso_medida = validarPesoMedida(entrada.peso_medida, { requerido: true });
+    Object.assign(datos, validarConfiguracionCompra(entrada));
     if (datos.costo_unitario < 0) throw new AppError('El costo_unitario no puede ser negativo.', 400);
     if (datos.iva < 0 || datos.iva > 100) throw new AppError('El iva debe estar entre 0 y 100.', 400);
     return datos;
@@ -145,7 +171,7 @@ export function validarFichaProductoInsumo(valor, unidadMedida) {
 
 export function validarEditarInsumo(body) {
   const entrada = body || {};
-  const datos = {};
+  const datos = validarConfiguracionCompra(entrada);
   if (entrada.nombre !== undefined) datos.nombre = validarNombre(entrada.nombre);
   if (entrada.tipo !== undefined) {
     if (!TIPOS_INSUMO.includes(entrada.tipo)) throw new AppError("El tipo debe ser 'Insumo' o 'Producto insumo'.", 400);

@@ -46,6 +46,14 @@ async function obtenerEnConexion(conexion, id) {
   return rows[0];
 }
 
+async function bloquearCategoriaActiva(client, id) {
+  const { rows: [categoria] } = await client.query(
+    'SELECT estado FROM tb_categoria_productos WHERE id_categoria = $1 FOR UPDATE', [id]
+  );
+  if (!categoria) throw new AppError('La categoría no existe.', 404);
+  if (!categoria.estado) throw new AppError('Activa la categoría primero.', 409);
+}
+
 /** Rechaza un nombre que ya existe sin importar mayúsculas, tildes ni espacios. */
 async function verificarNombreLibre(client, nombre, ignorarId = null) {
   await client.query("SELECT pg_advisory_xact_lock(hashtext('tb_categoria_productos'))");
@@ -90,6 +98,8 @@ export async function crearCategoria(datos) {
 export async function editarCategoria(id, datos) {
   try {
     return await transaction(async (client) => {
+      await bloquearCategoriaActiva(client, id);
+      if (datos.estado === false) throw new AppError('Desactiva la categoría desde su acción de estado.', 409);
       const actual = await obtenerEnConexion(client, id);
       const cambiaNombre = datos.nombre !== undefined && datos.nombre !== actual.nombre;
       const cambiaIcono = datos.emoji !== undefined && datos.emoji !== actual.emoji;
@@ -129,6 +139,7 @@ export async function cambiarEstadoCategoria(id, estado) {
 export async function eliminarCategoria(id) {
   try {
     return await transaction(async (client) => {
+      await bloquearCategoriaActiva(client, id);
       const actual = await obtenerEnConexion(client, id);
       if (esFija(id)) {
         throw new AppError('Las categorías originales (Pizza, Lasaña y Bebidas) no se pueden eliminar.', 403);
