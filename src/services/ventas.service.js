@@ -39,7 +39,7 @@ function fechaHoraBogota(fecha = new Date()) {
   };
 }
 
-function validarFechaRecogida(hora) {
+export function validarFechaRecogida(hora) {
   const actual = fechaHoraBogota();
   const [horas, minutos] = hora.split(':').map(Number);
   const minutosRecogida = horas * 60 + minutos;
@@ -351,7 +351,7 @@ export async function crearVentaPendienteChatbot(client, propuesta) {
   );
   if (!rows.length) throw new AppError('El cliente ya no está disponible.', 409);
   return crearVentaEnTransaccion({
-    client, idCliente: propuesta.clienteId, lineas: propuesta.lineas,
+    client, idCliente: propuesta.clienteId, lineas: propuesta.lineas, horaRecogida: propuesta.horaRecogida,
     pago: { tipo: propuesta.pago, comprobante: null }, preciosEsperados: propuesta.precios,
   });
 }

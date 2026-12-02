@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import AppError from '../errors/AppError.js';
 import { cerrarConversacion, idConversacionValido, resolverConversacion } from '../services/chatbotConversacion.service.js';
 import { ejecutarConCupoChatbot, procesarConsultaChatbot } from '../services/chatbot.service.js';
@@ -9,6 +10,22 @@ import { MAX_PREGUNTA } from '../validators/chatbot.validator.js';
 export function limitarTiempoChatbot(req, res, next) {
   const controller = new AbortController();
   req.signalChatbot = controller.signal;
+  const requestId = randomUUID();
+  const inicio = performance.now();
+  res.setHeader('X-Request-Id', requestId);
+  let registrado = false;
+  const registrar = () => {
+    if (registrado) return;
+    registrado = true;
+    console.info('chatbot.http', {
+      requestId, metodo: req.method, ruta: req.route?.path ?? null,
+      estado: res.headersSent ? res.statusCode : null,
+      resultado: res.writableFinished ? 'respondida' : 'desconectada',
+      duracionMs: Math.round(performance.now() - inicio),
+    });
+  };
+  res.once('close', registrar);
+  res.once('finish', registrar);
   const limite = setTimeout(() => {
     controller.abort();
     if (!res.headersSent && !res.destroyed) {

@@ -40,6 +40,15 @@ async function procesarConsulta({ pregunta, usuario, conversacion, signal }) {
   if (intencion.respuesta) return intencion.respuesta;
 
   const { herramienta } = intencion;
+  if (['pagosPendientes', 'produccionPedido', 'serieVentas'].includes(herramienta) ||
+      (herramienta === 'consultarInsumosComprados' && intencion.argumentos.insumoId) ||
+      (herramienta === 'resumirVentas' && intencion.argumentos.promedio) ||
+      (herramienta === 'listarPedidos' && (intencion.argumentos.programados || intencion.argumentos.ids)) ||
+      (herramienta === 'productosVendidos' && intencion.argumentos.ascendente)) {
+    const resultado = await ejecutarConsultaAdministrativa(herramienta, intencion.argumentos, usuario, signal);
+    if (!signal.aborted) recordarConsulta(conversacion, herramienta, intencion.argumentos, resultado);
+    return resultado;
+  }
   const opciones = CATALOGO.filter(({ name }) =>
     name === herramienta || name === 'solicitarAclaracion' || name === 'consultaNoDisponible');
   const { nombre, argumentos } = await consultarGemini({

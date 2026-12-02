@@ -1,0 +1,11 @@
+# Propuesta técnica de ampliaciones empresariales
+
+La venta de recogida exige un cliente registrado activo. El contrato actual de Ventas guarda la hora y resuelve la dirección de recogida desde la configuración comercial. La orden de producción tiene una observación propia. Hace falta acordar la titularidad comercial y el destino de cada texto antes de extender el registro de ventas.
+
+| Ampliación | Diseño sujeto a aprobación | Impacto y prueba de aceptación |
+| --- | --- | --- |
+| Invitados | Diseñar un titular de venta con referencia explícita, integridad referencial y reglas para identificación fiscal y conversión posterior a cliente. Definir información mínima y retención. | Revisar nulabilidad y restricciones en ventas, permisos de consulta y titular de comprobante. Probar registro sin duplicados, facturación aceptada, recuperación idempotente y segregación de acceso. |
+| Domicilios | Definir modalidad, validación de dirección, cobertura, disponibilidad y tarifa aprobada con vigencia. Persistir valores acordados en la venta y cotizar desde configuración comercial. | Presentar subtotal, tarifa y total antes de confirmar. Acordar transiciones de preparación, despacho y entrega. Revisar tratamiento fiscal de la tarifa. Probar fuera de cobertura, cambio de tarifa, rechazo y devolución. |
+| Observaciones e instrucciones | Proponer campos opcionales separados para pedido, línea y logística. Aprobar longitud, caracteres, destinatarios, conservación y cuándo una modificación requiere recotizar. | Considerar columnas opcionales o tabla hija con integridad por venta y línea. Trasladar a producción solo instrucciones operativas aplicables y excluir información logística de la factura según política aprobada. Probar permisos, escape, límites y preservación por línea. |
+
+Una ampliación autorizada incorporaría campos opcionales de modalidad, titular, dirección e instrucciones a la propuesta y al recibo con proyecciones por permiso. Confirmación conservaría el mismo mecanismo de identidad de operación y guardaría un snapshot de los términos. Las pruebas de aceptación necesitan esquema completo, datos sintéticos, permisos de cada módulo y validación de reintentos, cancelación, privacidad y ausencia de efectos operativos antes del estado autorizado.

@@ -58,7 +58,12 @@ export function recordarConsulta(conversacion, herramienta, argumentos, resultad
   if (!conversacion || conversacion.controller.signal.aborted) return;
   if (herramienta === 'listarPedidos' && !argumentos.conteo) {
     const filas = resultado.data?.rows ?? [];
-    if (!argumentos.ids) conversacion.referencia = { ids: filas.map(({ id }) => id) };
+    if (!argumentos.ids) {
+      const { desde, hasta, estado, limite, programados } = argumentos;
+      conversacion.referencia = { ultima: 'pedidos', ids: filas.map(({ id }) => id), fechas: { desde, hasta }, estado, limite,
+        ...(programados && { programados: true }), ...(argumentos.nombre && { filtroEntidad: true }),
+        seleccion: filas.length === 1 ? filas[0].id : undefined };
+    }
     if (argumentos.mayor || argumentos.ids?.length === 1) {
       conversacion.referencia = {
         ...conversacion.referencia,
@@ -88,7 +93,7 @@ export function recordarConsulta(conversacion, herramienta, argumentos, resultad
     conversacion.referencia = { ultima: 'ventas', periodos };
   } else if (herramienta === 'resumirVentas') {
     if (conversacion.referencia?.ultima !== 'ventas') conversacion.referencia = { ultima: 'ventas' };
-  } else if (herramienta !== 'detallarPedido' && herramienta !== 'listarPedidos') {
+  } else if (!['detallarPedido', 'listarPedidos', 'produccionPedido'].includes(herramienta)) {
     conversacion.referencia = null;
   }
 }

@@ -19,6 +19,7 @@ export function query(text, params) {
 
 export async function transaction(callback) {
   const client = await pool.connect();
+  let descartar = false;
   try {
     await client.query('BEGIN');
     const resultado = await callback(client);
@@ -28,9 +29,10 @@ export async function transaction(callback) {
     try {
       await client.query('ROLLBACK');
     } catch {
+      descartar = true;
     }
     throw error;
   } finally {
-    client.release();
+    client.release(descartar);
   }
 }

@@ -278,7 +278,7 @@ test('la ruta conserva JWT, permisos y el contrato de respuestas administrativas
         assert.match(sql, /\bSELECT\b/);
         assert.doesNotMatch(sql, /\b(?:INSERT|UPDATE|DELETE)\b/);
         consultas.push(params);
-        if (params.length === 8) {
+        if (params.length === 9) {
           const filas = [
             { id: 12, fecha: '2026-12-01T12:00:00', total: '10000', estado: 'Completado' },
             { id: 11, fecha: '2026-12-01T11:00:00', total: '20000', estado: 'En espera' },

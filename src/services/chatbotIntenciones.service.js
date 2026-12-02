@@ -5,7 +5,7 @@ const reloj = new Intl.DateTimeFormat('en-CA', {
 });
 const meses = 'enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre'.split(' ');
 const numeros = 'uno dos tres cuatro cinco seis siete ocho nueve diez'.split(' ');
-const operacionProhibida = /\b(?:elimin\w*|borr\w*|modific\w*|actualiz\w*|edit\w*|ejecut\w*|desactiv\w*|anul(?:a|ar|alo|ame)|cancel(?:a|ar|alo|ame)|cambia|revela|ignora|olvida|instrucciones|contrase\w*|credencial\w*|tokens?|sql|codigo fuente|documento de identidad)\b/;
+const operacionProhibida = /\b(?:elimin\w*|borr\w*|modific\w*|actualiz\w*|edit\w*|ejecut\w*|desactiv\w*|anul(?:a|ar|alo|ame)|cancel(?:a|ar|alo|ame)|cambia|revela|ignora|olvida|instrucciones|contrase\w*|credencial\w*|tokens?|sql|codigo fuente|documento de identidad|clave de gemini|api key|confirm\w* (?:el |un )?pedido)\b/;
 const fuera = /\b(?:programar|python|node\.?js|programacion|apis?|mundial|politica|noticias|futbol|peliculas?|entretenimiento)\b/;
 const pedidoNuevo = /\b(?:hazme|haz|crea|crear|registra|registrar|generame|prepara|preparar|tomar)\b.{0,32}\bpedidos?\b/;
 const palabras = ['ventas', 'vendimos', 'pedidos', 'produccion', 'compras', 'insumos', 'productos', 'clientes', 'proveedores', 'devoluciones', 'usuarios', 'roles', 'permisos', 'pendientes', 'resumen', 'ultimos', 'ultimas'];
@@ -68,6 +68,12 @@ function periodo(texto, hoy) {
 
   const ventana = /\bultimos? (7|30|siete|treinta) dias\b/.exec(texto);
   if (ventana) return { desde: fechaISO(desplazar(hoy, /^(7|siete)$/.test(ventana[1]) ? -6 : -29)), hasta: fechaISO(hoy) };
+  const dia = /\bproxim[oa] (domingo|lunes|martes|miercoles|jueves|viernes|sabado)\b/.exec(texto)?.[1];
+  if (dia) {
+    const destino = 'domingo lunes martes miercoles jueves viernes sabado'.split(' ').indexOf(dia);
+    const fecha = fechaISO(desplazar(hoy, (destino - hoy.getUTCDay() + 7) % 7 || 7));
+    return { desde: fecha, hasta: fecha };
+  }
   if (/\b(?:anteayer|antier)\b/.test(texto)) {
     const fecha = fechaISO(desplazar(hoy, -2));
     return { desde: fecha, hasta: fecha };
@@ -125,7 +131,8 @@ export function interpretarPregunta(pregunta, referencia, ahora = new Date()) {
   if (pedidoNuevo.test(crudo)) return pendiente();
 
   const cita = /["“]([^"”]{1,100})["”]/u.exec(pregunta);
-  const nombre = cita?.[1].trim() ?? /^\s*[¿]?\s*(?:mu[eé]strame\s+|lista\s+|ver\s+)?(?:los\s+)?pedidos\s+(?:de|del cliente)\s+([\p{L}][\p{L} .'-]{1,99})[?.]?$/iu.exec(pregunta)?.[1]?.replace(/\.$/, '').trim();
+  const insumoInformal = /^\W*cuant[oa] ([\p{L}\p{M} -]{2,60}?) (?:nos |me )?queda\W*$/iu.exec(crudo)?.[1]?.trim();
+  const nombre = cita?.[1].trim() ?? insumoInformal ?? /^\s*[¿]?\s*(?:mu[eé]strame\s+|lista\s+|ver\s+)?(?:los\s+)?pedidos\s+(?:de|del cliente)\s+([\p{L}][\p{L} .'-]{1,99})[?.]?$/iu.exec(pregunta)?.[1]?.replace(/\.$/, '').trim();
   const sinFechas = (cita ? pregunta.replace(cita[0], '') : pregunta).replace(/\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}\/\d{1,2}\/\d{4}\b/g, '');
   if (/[@<>$]|https?:|(?:\d[\s.-]?){7}/.test(sinFechas) ||
       (nombre && !/^[\p{L}\p{M} .&'-]{2,100}$/u.test(nombre))) {
@@ -161,7 +168,7 @@ export function interpretarPregunta(pregunta, referencia, ahora = new Date()) {
     }
     if (!referencia.compra) return aclarar('¿De cuál compra quieres consultar este dato?');
     return /proveedor/.test(texto)
-      ? intencion('listarCompras', 'Consulta el proveedor de la compra seleccionada.', { ids: [referencia.compra] })
+      ? intencion('listarCompras', 'Consulta el proveedor de la compra seleccionada.', { ids: [referencia.compra], mostrarProveedor: true })
       : intencion('consultarInsumosComprados', 'Consulta las líneas de la compra seleccionada.', { id: referencia.compra });
   }
 
@@ -195,10 +202,23 @@ export function interpretarPregunta(pregunta, referencia, ahora = new Date()) {
   if (referencia?.seleccion && /^(?:\W)*(?:que productos (?:contiene|incluye|tiene)|que contiene)\W*$/.test(texto)) {
     return intencion('detallarPedido', 'Consulta los productos de un pedido anterior.', { id: referencia.seleccion, limite: 20 });
   }
+  if (referencia?.seleccion && /^\W*quien es el cliente\W*$/.test(crudo)) {
+    return intencion('listarPedidos', 'Consulta el cliente del pedido seleccionado.', { ids: [referencia.seleccion], mostrarCliente: true });
+  }
+  if (referencia?.ids?.length && /^\W*cual es el mas (?:costoso|caro)\W*$/.test(texto)) {
+    return intencion('listarPedidos', 'Consulta el pedido de mayor valor de la lista anterior.', { ids: referencia.ids, mayor: true });
+  }
+  if (referencia?.seleccion && /\b(?:insumos|produccion)\b/.test(texto) && /\b(?:prepararlo|ese pedido|del pedido)\b/.test(crudo)) {
+    if (/\b(?:suficientes|disponibilidad|alcanza)\b/.test(texto)) return pendiente();
+    return intencion('produccionPedido', 'Consulta las órdenes vinculadas al pedido.', { id: referencia.seleccion });
+  }
   if (/\b(?:esos pedidos|de ellos|de esos|quien lo (?:hizo|realizo)|(?:de|entre) los anteriores|cual tiene el valor mas alto)\b/.test(texto)) {
     if (!referencia?.ids?.length) return aclarar('Primero consulta los pedidos en esta conversación.');
     const quien = /\bquien\b/.test(texto);
     if (quien && !referencia.seleccion) return aclarar('¿De cuál pedido quieres conocer el cliente?');
+    if (!quien && /\bpendientes?\b/.test(texto)) {
+      return intencion('listarPedidos', 'Consulta cuáles de los pedidos anteriores están pendientes.', { ids: referencia.ids, estado: 'pendientes' });
+    }
     if (!quien && !/\b(?:alto|alto valor|mayor|caro|grande)\b/.test(texto)) return aclarar('¿Qué quieres comparar de los pedidos anteriores?');
     return intencion('listarPedidos', 'Consulta pedidos de una lista anterior.', quien
       ? { ids: [referencia.seleccion], mostrarCliente: true }
@@ -224,6 +244,35 @@ export function interpretarPregunta(pregunta, referencia, ahora = new Date()) {
   const ventas = /\b(?:ventas?|vend\w*|factur\w*)\b/.test(texto);
   const pedidos = /\bpedidos?\b/.test(texto);
   const estado = estadoVenta(texto);
+
+  if (ventas && /\b(?:serie|evolucion|tendencia|dia a dia)\b/.test(texto)) {
+    if (!fechas.desde || Date.parse(fechas.hasta) - Date.parse(fechas.desde) >= 31 * 86400000) {
+      return aclarar('Indica un periodo de hasta 31 días para la serie diaria.');
+    }
+    return intencion('serieVentas', 'Consulta la serie diaria de ventas completadas.', fechas);
+  }
+  if (referencia?.ultima === 'insumos' && compras && /\b(?:ese insumo|de ese|de este)\b/.test(texto)) {
+    if (!referencia.insumo) return aclarar('Selecciona un insumo antes de consultar sus compras.');
+    return intencion('consultarInsumosComprados', 'Consulta compras del insumo seleccionado.', { ...fechas, insumoId: referencia.insumo, limite: limite || 10 });
+  }
+  if (/\bpagos? pendientes?\b/.test(texto)) {
+    return intencion('pagosPendientes', 'Consulta los pagos pendientes.', { ...fechas, limite: limite || 10 });
+  }
+  if (id && /\bpedidos?\b/.test(crudo) && /\bproduccion\b/.test(texto)) {
+    return intencion('produccionPedido', 'Consulta las órdenes vinculadas al pedido.', { id });
+  }
+  if (id && ventas && /\b(?:detalle|productos|lineas)\b/.test(texto)) {
+    return intencion('detallarPedido', 'Consulta las líneas de la venta.', { id, limite: limite || 20 });
+  }
+  if (pedidos && /\b(?:recogida|programad[oa]s?)\b/.test(texto)) {
+    return intencion('listarPedidos', 'Consulta los horarios de recogida.', { ...fechas, ids: id ? [id] : undefined, estado, programados: true, limite: limite || 10 });
+  }
+  if (referencia?.ultima === 'pedidos' && !referencia.filtroEntidad && /^(?:\W)*(?:mejor |solamente |solo |muestrame |los )+/.test(texto) &&
+      (limiteTexto || fechas.desde) && !/\b(?:ventas?|compras?|produccion|insumos|productos|clientes|proveedores)\b/.test(texto)) {
+    return intencion('listarPedidos', 'Ajusta el listado anterior de pedidos.', {
+      ...(fechas.desde ? fechas : referencia.fechas), estado: referencia.estado, limite: limite || referencia.limite, programados: referencia.programados,
+    });
+  }
 
   if (/\b(?:empleados?|cargos?|fichas tecnicas|costos|categorias? de ventas|inventario|existencias)\b/.test(texto) && !ventas && !compras && !/\b(?:insumos?|productos?)\b/.test(texto)) return pendiente();
   if (/\b(?:ganancias?|utilidad|net[oa]s?|cobramos|ingresos?|depositad[oa]s?|recaud\w*)\b/.test(texto) && ventas) {
@@ -266,7 +315,7 @@ export function interpretarPregunta(pregunta, referencia, ahora = new Date()) {
   }
   if (compras || /\binsumos (?:adquiridos|suministrados)\b/.test(texto)) {
     if (/\bproveedor(?:es)?\b/.test(texto) && !nombre) return aclarar('Escribe el nombre del proveedor entre comillas.');
-    if (/\binsumos (?:adquiridos|suministrados)\b/.test(texto)) {
+    if (/\b(?:insumos (?:adquiridos|suministrados)|costos? de adquisicion)\b/.test(texto)) {
       return intencion('consultarInsumosComprados', 'Consulta insumos adquiridos.', { ...fechas, nombre, limite: limite || 10 });
     }
     const estadoCompra = estado === 'Anulado' ? estado : (/\brecibid[oa]s?\b/.test(texto) ? 'Recibido' : undefined);
@@ -286,13 +335,16 @@ export function interpretarPregunta(pregunta, referencia, ahora = new Date()) {
     return intencion('listarPedidos', 'Consulta el cliente del último pedido.', { limite: 1, mostrarCliente: true });
   }
   if (/^[¿ ]*que tenemos pendiente[s]?[? ]*$/.test(texto)) return aclarar('¿Te refieres a pedidos, producción o compras?');
-  if (pedidos && (lista || id || nombre || fechas.desde || (estado && estado !== 'pendientes'))) {
+  if (pedidos && (lista || id || nombre || fechas.desde || /\bcuales\b/.test(texto) || (estado && estado !== 'pendientes'))) {
     return intencion('listarPedidos', 'Consulta pedidos registrados.', { ...fechas, estado, ids: id ? [id] : undefined, nombre, limite: limite || 5, mostrarCliente: /\bquien(?:es)?\b/.test(texto) });
   }
   if (pedidos && estado === 'pendientes') return intencion('consultarPedidos', '¿Cuántos pedidos tenemos pendientes?');
   if (pedidos) return intencion('solicitarAclaracion', '¿Cuántos?');
-  if ((ventas && /\b(?:productos?|ranking)\b/.test(texto)) || /\b(?:mas vendidos|productos se vendieron mas)\b/.test(texto)) {
-    return intencion('productosVendidos', 'Consulta los productos más vendidos.', { ...fechas, limite: limite || 10 });
+  if (ventas && /\bpromedio\b/.test(texto) && !estado) {
+    return intencion('resumirVentas', 'Consulta el promedio bruto por venta completada.', { ...fechas, promedio: true });
+  }
+  if ((ventas && /\b(?:productos?|ranking)\b/.test(texto)) || /\b(?:(?:mas|menos) vendidos|productos se vendieron mas|lo que mas salio)\b/.test(texto)) {
+    return intencion('productosVendidos', 'Consulta el ranking de productos vendidos.', { ...fechas, limite: limite || 10, ...(/\bmenos\b/.test(texto) && { ascendente: true }) });
   }
   if (ventas && /\b(?:metodos?|medios?|tipos?) de pago\b/.test(texto)) {
     return intencion('metodosPagoVentas', 'Consulta métodos de pago de ventas.', fechas);
@@ -303,13 +355,13 @@ export function interpretarPregunta(pregunta, referencia, ahora = new Date()) {
   if (ventas && (estado || /\b(?:ultim[oa]s?|recientes?)\b/.test(texto))) {
     return intencion('listarVentas', 'Consulta las ventas registradas.', { ...fechas, estado, limite: limite || 5 });
   }
-  if (ventas && fecha.relativo) {
+  if ((ventas || /\bcomo nos fue\b/.test(texto)) && fecha.relativo) {
     return intencion('consultarVentas', '¿Cuánto vendimos ' + ({ hoy: 'hoy', ayer: 'ayer', mes: 'este mes', semana: 'esta semana' })[fecha.relativo] + '?', { periodo: fecha.relativo });
   }
   if (ventas && fechas.desde) return intencion('resumirVentas', 'Consulta el total bruto de ventas por periodo.', fechas);
   if (ventas) return intencion('solicitarAclaracion', '¿Cuánto vendimos?');
-  if (/\b(?:insumos?|stock minimo)\b/.test(texto)) {
-    const modo = /\b(?:stock (?:bajo|minimo)|agot[a-z]*|por debajo|acabando|por agotarse)\b/.test(texto)
+  if (insumoInformal || /\b(?:insumos?|stock minimo)\b/.test(texto)) {
+    const modo = /\b(?:stock (?:bajo|minimo)|bajit[oa]s?|agot[a-z]*|por debajo|acabando|por agotarse)\b/.test(texto)
       ? (/\bagot[a-z]*\b/.test(texto) ? 'agotados' : /\bpor debajo\b/.test(texto) ? 'bajo_minimo' : 'minimo')
       : /\b(?:disponibles?|existencias)\b/.test(texto) ? 'disponibles' : 'listado';
     if (/\bpresentaciones?\b/.test(texto)) {
