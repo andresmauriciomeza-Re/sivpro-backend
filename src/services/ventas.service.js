@@ -283,7 +283,7 @@ function mapearError(error) {
   return new AppError('No se pudo completar la operación de ventas.', 503);
 }
 
-async function crearVentaEnTransaccion({ client, idCliente, horaRecogida, lineas, pago, ventaPanel = false, minutosPreparacion = MINUTOS_CALENTAMIENTO_PEDIDO }) {
+async function crearVentaEnTransaccion({ client, idCliente, horaRecogida, lineas, pago, ventaPanel = false, preciosEsperados, minutosPreparacion = MINUTOS_CALENTAMIENTO_PEDIDO }) {
   // El panel registra una venta de producto listo para entrega inmediata. La
   // tienda conserva la hora automática de preparación cuando no viene una.
   const momento = horaRecogida ? validarFechaRecogida(horaRecogida) : fechaHoraBogota();
@@ -291,6 +291,9 @@ async function crearVentaEnTransaccion({ client, idCliente, horaRecogida, lineas
     ? momento.timestamp.slice(11, 19)
     : horaAutoPreparacion());
   const productosCalculados = await cargarProductosParaVenta(client, lineas);
+  if (preciosEsperados && productosCalculados.some((linea, i) => linea.precio !== preciosEsperados[i])) {
+    throw new AppError('Cambió el precio de un producto.', 409);
+  }
   const requiereProduccion = ventaPanel && productosCalculados.some((linea) => linea.producto.tipo === 'Elaborado');
   const total = productosCalculados.reduce((suma, linea) => suma + linea.subtotal, 0);
   if (!Number.isFinite(total) || total < 0) throw new AppError('El total calculado no es válido.', 400);
@@ -338,6 +341,19 @@ async function crearVentaEnTransaccion({ client, idCliente, horaRecogida, lineas
       monto_declarado: pago.montoDeclarado ?? null,
     }],
   };
+}
+
+export async function crearVentaPendienteChatbot(client, propuesta) {
+  const { rows } = await client.query(
+    'SELECT c.id_cliente FROM tb_cliente c JOIN tb_usuarios u USING(id_usuario) JOIN tb_roles r USING(id_rol)' +
+      ' WHERE c.id_cliente=$1 AND c.estado AND u.estado AND r.estado FOR SHARE OF c,u,r',
+    [propuesta.clienteId],
+  );
+  if (!rows.length) throw new AppError('El cliente ya no está disponible.', 409);
+  return crearVentaEnTransaccion({
+    client, idCliente: propuesta.clienteId, lineas: propuesta.lineas,
+    pago: { tipo: propuesta.pago, comprobante: null }, preciosEsperados: propuesta.precios,
+  });
 }
 
 export async function crearVentaCliente(idUsuario, entrada) {

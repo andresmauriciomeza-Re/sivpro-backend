@@ -4,6 +4,9 @@ import { HERRAMIENTAS_CHATBOT, ejecutarHerramienta } from './chatbotConsultas.se
 import { DECLARACIONES_LECTURA, ejecutarConsultaAdministrativa } from './chatbotAdministrativo.service.js';
 import { interpretarPregunta } from './chatbotIntenciones.service.js';
 import { recordarConsulta } from './chatbotConversacion.service.js';
+import { esTurnoPedido } from './chatbotBorradores.service.js';
+import { prepararPropuesta } from './chatbotPropuestas.service.js';
+import { verificarPermisoLectura } from './chatbotLectura.service.js';
 
 const MAX_CONSULTAS_SIMULTANEAS = 3;
 const TIEMPO_MAXIMO = 10000;
@@ -22,6 +25,16 @@ const SYSTEM_PROMPT = [
 
 async function procesarConsulta({ pregunta, usuario, conversacion, signal }) {
   if (signal.aborted) throw new AppError('La consulta fue cancelada.', 504);
+
+  const borrador = conversacion?.borrador;
+  if (esTurnoPedido(pregunta, borrador?.vence > Date.now() ? borrador.entrada : undefined)) {
+    if (!conversacion) return {
+      type: 'clarification', reason: 'ambigua',
+      message: 'Abre una conversación para preparar el pedido.',
+    };
+    await verificarPermisoLectura(usuario, [['Ventas', 'Ventas', 'Crear']]);
+    return prepararPropuesta(pregunta, conversacion, signal);
+  }
 
   const intencion = interpretarPregunta(pregunta, conversacion?.referencia);
   if (intencion.respuesta) return intencion.respuesta;

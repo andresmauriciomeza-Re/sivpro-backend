@@ -123,3 +123,67 @@ test('una falta ortográfica propone un producto real sin cotizarlo automáticam
   assert.equal(conv.propuesta, null);
   assert.equal(comandos.length, 2);
 });
+
+test('cancelar una propuesta mientras se recalcula evita que reaparezca', async (t) => {
+  lectura(t, [pizza]);
+  const conv = contexto();
+  const signal = conv.controller.signal;
+  const inicial = await prepararPropuesta(ejemplo, conv, signal);
+  let terminar;
+  let iniciar;
+  const iniciada = new Promise((resolve) => { iniciar = resolve; });
+  const bloqueada = new Promise((resolve) => { terminar = resolve; });
+  t.mock.method(pool, 'connect', async () => ({
+    release() {},
+    async query(sql, params) {
+      if (!params) return {};
+      iniciar();
+      await bloqueada;
+      return { rows: [{ clientes: [cliente], productos: [pizza] }] };
+    },
+  }));
+  const edicion = prepararPropuesta('Mejor que sean tres pizzas', conv, signal);
+  await iniciada;
+  cancelarPropuesta(conv, inicial.data.proposalId);
+  terminar();
+  await assert.rejects(edicion, { statusCode: 410 });
+  assert.equal(conv.propuesta, null);
+  assert.equal(conv.borrador, null);
+});
+
+test('elige una alternativa guardada y conserva cantidad, tamaño, cliente y pago', async (t) => {
+  const conv = contexto();
+  const signal = conv.controller.signal;
+  t.mock.method(pool, 'connect', async () => ({
+    release() {},
+    async query(sql, params) {
+      if (!params) return {};
+      if (params[2] === 60) return { rows: [{ nombre: pizza.nombre }] };
+      return { rows: [{ clientes: [cliente], productos: params[1].includes('pizza de prueba') ? [pizza] : [] }] };
+    },
+  }));
+  const sugerencia = await prepararPropuesta(ejemplo.replace('prueba', 'pruveba'), conv, signal);
+  assert.deepEqual(sugerencia.data.alternativas, [pizza.nombre]);
+  const propuesta = await prepararPropuesta('Elige Pizza de prueba', conv, signal);
+  assert.equal(propuesta.data.total, 20000);
+  assert.equal(propuesta.data.cliente.id, 123);
+  assert.equal(propuesta.data.metodoSolicitado, 'Efectivo');
+});
+test('un cliente aproximado solo se ofrece como alternativa de selección explícita', async (t) => {
+  const conv = contexto();
+  t.mock.method(pool, 'connect', async () => ({
+    release() {},
+    async query(sql, params) {
+      if (!params) return {};
+      if (sql.includes(' AS clientes')) {
+        return { rows: [{ clientes: params[0] === 123 ? [{ id: 123, nombre: 'Juan Pérez' }] : [], productos: [pizza] }] };
+      }
+      assert.deepEqual(params, ['juan peres', 60]);
+      return { rows: [{ id: 123, nombre: 'Juan Pérez' }] };
+    },
+  }));
+  const sugerencia = await prepararPropuesta(ejemplo.replace('#123', 'Juan Peres'), conv, conv.controller.signal);
+  assert.deepEqual(sugerencia.data.alternativas, [{ id: 123, nombre: 'Juan Pérez' }]);
+  assert.equal(conv.propuesta, null);
+  assert.equal((await prepararPropuesta('cliente #123', conv, conv.controller.signal)).data.total, 20000);
+});

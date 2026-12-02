@@ -2,6 +2,8 @@ import AppError from '../errors/AppError.js';
 import { cerrarConversacion, idConversacionValido, resolverConversacion } from '../services/chatbotConversacion.service.js';
 import { ejecutarConCupoChatbot, procesarConsultaChatbot } from '../services/chatbot.service.js';
 import { prepararPropuesta, cancelarPropuesta } from '../services/chatbotPropuestas.service.js';
+import { emitirCambio } from '../services/eventos.service.js';
+import { buscarConfirmacion, confirmarPropuesta, propuestaRegistrada } from '../services/chatbotConfirmaciones.service.js';
 import { MAX_PREGUNTA } from '../validators/chatbot.validator.js';
 
 export function limitarTiempoChatbot(req, res, next) {
@@ -10,7 +12,9 @@ export function limitarTiempoChatbot(req, res, next) {
   const limite = setTimeout(() => {
     controller.abort();
     if (!res.headersSent && !res.destroyed) {
-      const message = 'La consulta tardó demasiado. Intenta nuevamente.';
+      const message = req.path?.endsWith('/confirmacion')
+        ? 'La solicitud superó el plazo. Consulta o reintenta con la misma clave.'
+        : 'La consulta tardó demasiado. Intenta nuevamente.';
       res.status(504).json({ type: 'error', message, error: { message, statusCode: 504 } });
     }
   }, 10000);
@@ -73,15 +77,67 @@ export async function prepararPropuestaChatbotController(req, res, next) {
   }
 }
 
-export function cancelarPropuestaChatbotController(req, res, next) {
+export async function cancelarPropuestaChatbotController(req, res, next) {
   try {
     const { conversationId, id } = req.params;
     if (!idConversacionValido(conversationId) || !idConversacionValido(id)) {
       throw new AppError('Identificador de propuesta inválido.', 400);
     }
-    cancelarPropuesta(resolverConversacion(req, conversationId), id);
-    res.status(204).end();
+    const conversacion = resolverConversacion(req, conversationId);
+    try {
+      cancelarPropuesta(conversacion, id);
+    } catch (error) {
+      if (error.statusCode === 410 && await propuestaRegistrada({
+        actor: req.usuario.id, conversationId, proposalId: id,
+      }, req.signalChatbot)) {
+        throw new AppError('La propuesta ya produjo un pedido. Consulta el recibo de confirmación.', 409, 'PROPUESTA_REGISTRADA');
+      }
+      throw error;
+    }
+    if (!req.signalChatbot.aborted && !res.destroyed) res.status(204).end();
   } catch (error) {
-    next(error);
+    if (!req.signalChatbot.aborted && !res.destroyed) next(error);
+  }
+}
+
+function identidadConfirmacion(req) {
+  const { conversationId, id: proposalId } = req.params;
+  const clave = req.get('Idempotency-Key');
+  if (![conversationId, proposalId, clave].every(idConversacionValido)) {
+    throw new AppError('Indica identificadores válidos y una clave de idempotencia UUID v4.', 400);
+  }
+  return { actor: req.usuario.id, conversationId, proposalId, clave };
+}
+
+export async function confirmarPropuestaChatbotController(req, res, next) {
+  const signal = req.signalChatbot;
+  if (signal.aborted || res.destroyed) return;
+  try {
+    const identidad = identidadConfirmacion(req);
+    if (req.body?.confirmar !== true || Object.keys(req.body).length !== 1) {
+      throw new AppError('Se requiere la confirmación explícita del pedido.', 400);
+    }
+    const { recibo, repetida } = await confirmarPropuesta(identidad,
+      () => resolverConversacion(req, identidad.conversationId), signal);
+    if (!repetida) emitirCambio('ventas', recibo.ventaId);
+    if (!signal.aborted && !res.destroyed) {
+      res.set('Cache-Control', 'no-store').status(repetida ? 200 : 201).json({
+        type: 'success', message: 'Pedido registrado. El pago está pendiente.', data: recibo,
+      });
+    }
+  } catch (error) {
+    if (!signal.aborted && !res.destroyed) next(error);
+  }
+}
+
+export async function recuperarConfirmacionChatbotController(req, res, next) {
+  if (req.signalChatbot.aborted || res.destroyed) return;
+  try {
+    const recibo = await buscarConfirmacion(identidadConfirmacion(req), req.signalChatbot);
+    if (req.signalChatbot.aborted || res.destroyed) return;
+    if (!recibo) throw new AppError('Todavía no hay un registro confirmado para esta solicitud.', 404, 'CONFIRMACION_SIN_RESULTADO');
+    res.set('Cache-Control', 'no-store').status(200).json({ type: 'success', message: 'Resultado original del registro.', data: recibo });
+  } catch (error) {
+    if (!req.signalChatbot.aborted && !res.destroyed) next(error);
   }
 }

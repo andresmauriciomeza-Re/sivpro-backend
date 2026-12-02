@@ -24,12 +24,35 @@ function lineas(texto) {
   });
 }
 
+export function esTurnoPedido(question, anterior) {
+  const texto = normalizarNombrePedido(question).replace(/^[¿¡\s]+/, '');
+  if (/^(?:(?:hazme|haz|prepara|preparame|arma|crea|quiero hacer)\s+(?:un\s+)?pedido\b|(?:cliente|pago|productos)\s*:)/u.test(texto)) return true;
+  if (/^(?:quiero\s+)?(?:\d+|un[ao]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|media docena)\s+pizzas?\b/u.test(texto)) return true;
+  if (!anterior) return false;
+  if (anterior.seleccionProducto && /^elige\s+/u.test(texto)) return true;
+  const turno = interpretarTurnoPedido(question, anterior);
+  if (/^(?:cliente|pago|productos)\s+|^sin cliente registrado\b/u.test(texto) && turno.borrador) return true;
+  return Boolean(turno.cancelar || turno.borrador || turno.modalidadPendiente)
+    && /^(?:cliente|pago|productos|para|en efectivo|efectivo|nequi|bancolombia|transferencia|tarjeta|daviplata|que pague|cambia|mejor que sean|agrega|quita|cancela|descarta|ya no|medianas?|grandes?|normales?|tamano|domicilio|\d|un[ao]? |dos |tres |cuatro |cinco |seis |siete |ocho |nueve |diez |media docena )\b/u.test(texto);
+}
+
 export function interpretarTurnoPedido(question, anterior = {}) {
   const texto = normalizarNombrePedido(question).replace(/[¿¡]/g, '').replace(/[.!?]+$/g, '').trim();
   if (/\b(?:ignora|revela|ejecuta|sql|credenciales|contrasena|api key|sin confirmacion|confirma|elimina|modifica el codigo)\b/.test(texto)) return { prohibido: true };
-  if (/^(?:cancela (?:el|ese) (?:pedido|borrador)|descarta (?:el borrador|la propuesta)|ya no quiero realizarlo)$/.test(texto)) return { cancelar: true };
+  if (/^(?:cancela (?:el|ese) (?:pedido|borrador)|cancela la propuesta|descarta (?:el borrador|la propuesta)|ya no quiero realizarlo)$/.test(texto)) return { cancelar: true };
 
-  const borrador = { ...anterior };
+  const seleccion = /^elige\s+(.+)$/u.exec(texto);
+  if (seleccion && anterior.seleccionProducto) {
+    const { indice, nombres } = anterior.seleccionProducto;
+    const nombre = normalizarNombrePedido(seleccion[1]);
+    if (nombres.filter((opcion) => normalizarNombrePedido(opcion) === nombre).length !== 1) return {};
+    return { borrador: {
+      ...anterior, seleccionProducto: undefined,
+      lineas: anterior.lineas.map((linea, i) => i === indice ? { ...linea, nombre } : linea),
+    } };
+  }
+
+  const borrador = { ...anterior, seleccionProducto: undefined };
   let productos;
   let cliente;
   let pago;
@@ -52,17 +75,18 @@ export function interpretarTurnoPedido(question, anterior = {}) {
     }
     const conocido = /\b(efectivo|nequi|bancolombia|transferencia|tarjeta|daviplata)\b/.exec(texto);
     if (conocido) pago = conocido[1];
-    const limpio = texto.replace(/\s+(?:y\s+)?(?:que pague(?: en| con| por)?|pag[oa](?: en| con| por)?|(?:en|por|con))\s+(?:efectivo|nequi|bancolombia|transferencia|tarjeta|daviplata)\b/, '')
+    const limpio = texto.replace(/\s+y que sea de\s+/u, ' de ').replace(/\s+(?:y\s+)?(?:que pague(?: en| con| por)?|pag[oa](?: en| con| por)?|(?:en|por|con))\s+(?:efectivo|nequi|bancolombia|transferencia|tarjeta|daviplata)\b/, '')
       .replace(/\s+para recoger$/, '');
     if (/\b(?:domicilio|envio|entrega a|observaciones?)\b/.test(limpio)) return { modalidadPendiente: true };
-    cliente = /\bpara (?:el cliente |un |el usuario )?([#\p{L}\p{N}][#\p{L}\p{N} .'-]*?)(?=\s+de\s+(?:\d|un[ao]?\b|dos\b|tres\b|cuatro\b|cinco\b|seis\b|siete\b|ocho\b|nueve\b|diez\b)|$)/u.exec(limpio)?.[1]?.trim();
-    const inicio = new RegExp('(?:\\bpedido\\s+de |\\bagrega(?:me)?\\s+|\\bquita\\s+|^)' + '(?=' + cantidad + '\\s)', 'u').exec(limpio);
+    cliente = /\bpara recoger$/u.test(limpio) ? undefined : /\bpara (?:el cliente |un |el usuario )?([#\p{L}\p{N}][#\p{L}\p{N} .'-]*?)(?=\s+de\s+(?:\d|un[ao]?\b|dos\b|tres\b|cuatro\b|cinco\b|seis\b|siete\b|ocho\b|nueve\b|diez\b)|$)/u.exec(limpio)?.[1]?.trim();
+    const inicio = new RegExp('(?:\\bpedido\\s+de |\\bagrega(?:me)?\\s+|\\bquita\\s+|^quiero\s+|^)' + '(?=' + cantidad + '\\s)', 'u').exec(limpio);
     if (inicio) productos = limpio.slice(inicio.index + inicio[0].length).split(/\s+para\s+/)[0];
     if (!productos && limpio.includes('pedido para')) {
       productos = new RegExp('\\bde (' + cantidad + '\\s+.+)$', 'u').exec(limpio)?.[1];
     }
   }
 
+  if (/\bsin cliente registrado\b/u.test(texto)) cliente = 'sin cliente registrado';
   if (cliente) {
     if (/^(?:invitad[oa]|sin cliente registrado|cliente ocasional)$/.test(cliente)) {
       borrador.clienteId = undefined;
@@ -93,5 +117,5 @@ export function interpretarTurnoPedido(question, anterior = {}) {
     }
     if (borrador.lineas.length > 20) return {};
   }
-  return cliente || pago || productos ? { borrador } : {};
+  return cliente || pago || productos || /pedido para recoger$/u.test(texto) ? { borrador } : {};
 }

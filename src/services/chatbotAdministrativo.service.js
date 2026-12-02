@@ -233,14 +233,17 @@ const ordenes = {
   },
   listarCompras: {
     descripcion: 'Lista compras recientes, por estado o por proveedor.',
-    permisos: [COMPRAS], campos: { ...periodo, nombre: texto, estado: esUnoDe('Recibido', 'Anulado'), limite },
+    permisos: [COMPRAS], campos: { ...periodo, nombre: texto, estado: esUnoDe('Recibido', 'Anulado'), limite, mayor: booleano,
+      ids: (v) => Array.isArray(v) && v.length > 0 && v.length <= 20 && v.every(id) },
     async ejecutar(q, a) {
       const filas = await q(
         'SELECT c.id_compra AS id, to_char(c.fecha, \'YYYY-MM-DD"T"HH24:MI:SS\') AS fecha,c.estado,c.total,p.nombre AS proveedor' +
           ' FROM tb_compras c LEFT JOIN tb_proveedores p USING(id_proveedor) WHERE ' + filtrosFecha('c.fecha') +
           ' AND ($3::text IS NULL OR c.estado=$3) AND ($4::int IS NULL OR c.id_proveedor=$4)' +
-          ' ORDER BY c.fecha DESC,c.id_compra DESC LIMIT $5', [...fechas(a), a.estado ?? null, a.entidadId ?? null, a.limite ?? 10]);
-      return datos('Compras registradas', filas, (f) => '#' + f.id + ' · ' + formatearFechaHora(f.fecha) +
+          ' AND ($6::int[] IS NULL OR c.id_compra = ANY($6))' +
+          ' ORDER BY CASE WHEN $7 THEN c.total END DESC NULLS LAST,c.fecha DESC,c.id_compra DESC LIMIT $5',
+        [...fechas(a), a.estado ?? null, a.entidadId ?? null, a.mayor ? 1 : a.limite ?? 10, a.ids ?? null, Boolean(a.mayor)]);
+      return datos(a.mayor ? 'Compra de mayor valor de la lista' : 'Compras registradas', filas, (f) => '#' + f.id + ' · ' + formatearFechaHora(f.fecha) +
         ' · ' + (f.proveedor ?? 'Sin proveedor') + ' · ' + f.estado + ' · ' + dinero(f.total));
     },
   },
@@ -270,14 +273,15 @@ const ordenes = {
   },
   consultarInsumosComprados: {
     descripcion: 'Consulta insumos adquiridos con la cantidad y unidad registradas.',
-    permisos: [COMPRAS], campos: { ...periodo, nombre: texto, limite },
+    permisos: [COMPRAS], campos: { ...periodo, nombre: texto, limite, id },
     async ejecutar(q, a) {
       const filas = await q(
         'SELECT c.id_compra AS id, COALESCE(d.nombre,i.nombre) AS nombre,d.cantidad,d.medida,d.unidades_base,d.unidad_base' +
           ' FROM tb_detallecompra d JOIN tb_compras c USING(id_compra) JOIN tb_insumo i USING(id_insumo)' +
-          ' LEFT JOIN tb_proveedores p USING(id_proveedor) WHERE c.estado=$3 AND ' + filtrosFecha('c.fecha') +
-          ' AND ($4::int IS NULL OR c.id_proveedor=$4)' +
-          ' ORDER BY c.fecha DESC,c.id_compra DESC,d.id_dcompra LIMIT $5', [...fechas(a), 'Recibido', a.entidadId ?? null, a.limite ?? 10]);
+          ' LEFT JOIN tb_proveedores p USING(id_proveedor) WHERE ($3::text IS NULL OR c.estado=$3) AND ' + filtrosFecha('c.fecha') +
+          ' AND ($4::int IS NULL OR c.id_proveedor=$4) AND ($6::int IS NULL OR c.id_compra=$6)' +
+          ' ORDER BY c.fecha DESC,c.id_compra DESC,d.id_dcompra LIMIT $5',
+        [...fechas(a), a.id ? null : 'Recibido', a.entidadId ?? null, a.limite ?? 10, a.id ?? null]);
       return datos('Insumos adquiridos', filas, (f) => '#' + f.id + ' · ' + f.nombre + ': ' + f.cantidad + ' ' + f.medida +
         (f.unidades_base != null ? ' (' + f.unidades_base + ' ' + f.unidad_base + ')' : ''));
     },

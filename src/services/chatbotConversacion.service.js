@@ -73,8 +73,23 @@ export function recordarConsulta(conversacion, herramienta, argumentos, resultad
   } else if (herramienta === 'consultarInsumos') {
     const ids = (resultado.data?.rows ?? []).map(({ id }) => id).filter(Number.isInteger);
     conversacion.referencia = { ultima: 'insumos', insumos: ids, insumo: ids.length === 1 ? ids[0] : undefined };
-  } else if (herramienta === 'consultarVentas' || herramienta === 'resumirVentas') {
-    conversacion.referencia = { ultima: 'ventas' };
+  } else if (herramienta === 'listarCompras') {
+    const filas = resultado.data?.rows ?? [];
+    conversacion.referencia = {
+      ultima: 'compras',
+      compras: argumentos.ids ? conversacion.referencia?.compras : filas.map(({ id }) => id).filter(Number.isInteger),
+      compra: filas.length === 1 ? filas[0].id : undefined,
+    };
+  } else if (herramienta === 'consultarInsumosComprados' && argumentos.id && conversacion.referencia?.ultima === 'compras') {
+    conversacion.referencia.compra = argumentos.id;
+  } else if (herramienta === 'consultarVentas') {
+    const anterior = conversacion.referencia?.ultima === 'ventas' ? conversacion.referencia.periodos ?? [] : [];
+    const periodos = [...new Set([argumentos.periodo, ...anterior])].slice(0, 2);
+    conversacion.referencia = { ultima: 'ventas', periodos };
+  } else if (herramienta === 'resumirVentas') {
+    if (conversacion.referencia?.ultima !== 'ventas') conversacion.referencia = { ultima: 'ventas' };
+  } else if (herramienta !== 'detallarPedido' && herramienta !== 'listarPedidos') {
+    conversacion.referencia = null;
   }
 }
 
@@ -82,6 +97,7 @@ export function limpiarBorrador(conversacion) {
   clearTimeout(conversacion.temporizadorBorrador);
   conversacion.temporizadorBorrador = undefined;
   conversacion.propuesta = null;
+  conversacion.propuestaEnEdicion = null;
   conversacion.borrador = null;
 }
 

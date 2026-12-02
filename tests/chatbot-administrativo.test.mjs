@@ -258,3 +258,26 @@ test('el seguimiento de insumos reconsulta los IDs y evita comparar unidades dis
   const stock = interpretarPregunta('¿Cuánto stock tiene?', { ...referencia, insumo: 12 });
   assert.deepEqual(stock.argumentos, { ids: [12] });
 });
+
+test('retoma compras y ventas con referencias del módulo activo', () => {
+  const compra = { ultima: 'compras', compras: [15, 20], compra: 20 };
+  const mayor = interpretarPregunta('¿Cuál fue la más costosa?', compra);
+  assert.equal(mayor.herramienta, 'listarCompras');
+  assert.deepEqual(mayor.argumentos, { ids: [15, 20], mayor: true });
+  assert.deepEqual(interpretarPregunta('¿A qué proveedor corresponde?', compra).argumentos, { ids: [20] });
+  assert.deepEqual(interpretarPregunta('¿Qué insumos contiene?', compra).argumentos, { id: 20 });
+  const comparacion = interpretarPregunta('¿Cuál de los dos días tuvo más ventas?',
+    { ultima: 'ventas', periodos: ['ayer', 'hoy'] }, new Date('2026-12-01T18:00:00Z'));
+  assert.equal(comparacion.herramienta, 'resumirVentas');
+  assert.deepEqual(comparacion.argumentos, {
+    desde: '2026-12-01', hasta: '2026-12-01', desde2: '2026-11-30', hasta2: '2026-11-30',
+  });
+  assert.equal(interpretarPregunta('¿Qué productos se vendieron más?', { ultima: 'ventas' }).herramienta, 'productosVendidos');
+});
+
+test('selecciona una posición de los pedidos anteriores para consultar el estado', () => {
+  const referencia = { ids: [3, 8, 11] };
+  assert.deepEqual(interpretarPregunta('¿Y el segundo?', referencia).argumentos, { ids: [8] });
+  assert.deepEqual(interpretarPregunta('¿Cuál es su estado?', { ...referencia, seleccion: 8 }).argumentos, { ids: [8] });
+  assert.deepEqual(interpretarPregunta('¿Y el anterior?', { ...referencia, seleccion: 8 }).argumentos, { ids: [3] });
+});

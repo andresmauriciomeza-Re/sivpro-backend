@@ -154,6 +154,44 @@ export function interpretarPregunta(pregunta, referencia, ahora = new Date()) {
     }
   }
 
+  if (referencia?.ultima === 'compras' && /^\W*(?:cual fue la mas costosa|a que proveedor corresponde|que insumos contiene)\W*$/u.test(texto)) {
+    if (!referencia.compras?.length) return aclarar('Primero consulta una lista de compras.');
+    if (/costosa/.test(texto)) {
+      return intencion('listarCompras', 'Consulta la compra de mayor valor de la lista anterior.', { ids: referencia.compras, mayor: true });
+    }
+    if (!referencia.compra) return aclarar('¿De cuál compra quieres consultar este dato?');
+    return /proveedor/.test(texto)
+      ? intencion('listarCompras', 'Consulta el proveedor de la compra seleccionada.', { ids: [referencia.compra] })
+      : intencion('consultarInsumosComprados', 'Consulta las líneas de la compra seleccionada.', { id: referencia.compra });
+  }
+
+  if (referencia?.ultima === 'ventas' && /^\W*cual de los dos dias tuvo mas ventas\W*$/u.test(texto)) {
+    const [reciente, anterior] = referencia.periodos ?? [];
+    if (![reciente, anterior].every((valor) => valor === 'hoy' || valor === 'ayer')) {
+      return aclarar('Indica cuáles son los dos días que quieres comparar.');
+    }
+    const primero = rango({ relativo: anterior }, hoy);
+    const segundo = rango({ relativo: reciente }, hoy);
+    return intencion('resumirVentas', 'Compara los totales de los dos días anteriores.', {
+      ...primero, desde2: segundo.desde, hasta2: segundo.hasta,
+    });
+  }
+
+  const ordinal = /^\W*(?:y )?el (primero|primer|segundo|tercero|anterior)\W*$/u.exec(texto)?.[1];
+  if (ordinal && referencia?.ids?.length) {
+    const posicion = ordinal === 'anterior'
+      ? referencia.ids.indexOf(referencia.seleccion) - 1
+      : ({ primero: 0, primer: 0, segundo: 1, tercero: 2 })[ordinal];
+    const id = referencia.ids[posicion];
+    return id ? intencion('listarPedidos', 'Consulta un pedido de la lista anterior.', { ids: [id] })
+      : aclarar('Indica un pedido de la lista que acabas de consultar.');
+  }
+  if (/^\W*(?:cual es su estado|cuando se realizo|dame mas detalles)\W*$/u.test(texto) && referencia?.ids?.length) {
+    const id = referencia.seleccion ?? (referencia.ids.length === 1 ? referencia.ids[0] : undefined);
+    return id ? intencion('listarPedidos', 'Consulta el estado y la fecha del pedido seleccionado.', { ids: [id] })
+      : aclarar('¿De cuál pedido quieres consultar el estado o la fecha?');
+  }
+
   if (referencia?.seleccion && /^(?:\W)*(?:que productos (?:contiene|incluye|tiene)|que contiene)\W*$/.test(texto)) {
     return intencion('detallarPedido', 'Consulta los productos de un pedido anterior.', { id: referencia.seleccion, limite: 20 });
   }
@@ -253,7 +291,7 @@ export function interpretarPregunta(pregunta, referencia, ahora = new Date()) {
   }
   if (pedidos && estado === 'pendientes') return intencion('consultarPedidos', '¿Cuántos pedidos tenemos pendientes?');
   if (pedidos) return intencion('solicitarAclaracion', '¿Cuántos?');
-  if ((ventas && /\b(?:productos?|ranking)\b/.test(texto)) || /\bmas vendidos\b/.test(texto)) {
+  if ((ventas && /\b(?:productos?|ranking)\b/.test(texto)) || /\b(?:mas vendidos|productos se vendieron mas)\b/.test(texto)) {
     return intencion('productosVendidos', 'Consulta los productos más vendidos.', { ...fechas, limite: limite || 10 });
   }
   if (ventas && /\b(?:metodos?|medios?|tipos?) de pago\b/.test(texto)) {
