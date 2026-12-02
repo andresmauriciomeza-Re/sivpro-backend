@@ -17,6 +17,7 @@ import {
 
 import {
   cancelarPropuestaChatbotController, cerrarChatbotController, consultarChatbotController, prepararPropuestaChatbotController,
+  confirmarPropuestaChatbotController, recuperarConfirmacionChatbotController,
 } from '../controllers/chatbot.controller.js';
 
 const router = Router();
@@ -65,6 +66,9 @@ const permisoPreparar = requierePermiso({
 });
 
 router.post('/chatbot/pedidos/propuestas', verificarToken, verificarAdministrador, permisoChatbot, permisoPreparar, prepararPropuestaChatbotController);
+const rutaConfirmacion = '/chatbot/conversaciones/:conversationId/propuestas/:id/confirmacion';
+router.post(rutaConfirmacion, verificarToken, verificarAdministrador, permisoChatbot, permisoPreparar, confirmarPropuestaChatbotController);
+router.get(rutaConfirmacion, verificarToken, verificarAdministrador, permisoChatbot, permisoPreparar, recuperarConfirmacionChatbotController);
 router.delete('/chatbot/conversaciones/:conversationId/propuestas/:id', verificarToken, cancelarPropuestaChatbotController);
 router.delete('/chatbot/conversaciones/:id', verificarToken, cerrarChatbotController);
 

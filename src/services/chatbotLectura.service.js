@@ -4,8 +4,8 @@ import { obtenerPermisos } from './auth.service.js';
 
 export async function verificarPermisoLectura(usuario, permisosRequeridos) {
   const permisos = await obtenerPermisos(usuario.idRol, usuario.id);
-  if (!permisosRequeridos.every(([modulo, nombre]) => permisos.some((permiso) =>
-    permiso.modulo === modulo && permiso.nombre === nombre && permiso.privilegios.includes('Ver')
+  if (!permisosRequeridos.every(([modulo, nombre, privilegio = 'Ver']) => permisos.some((permiso) =>
+    permiso.modulo === modulo && permiso.nombre === nombre && permiso.privilegios.includes(privilegio)
   ))) {
     throw new AppError('No tienes permiso para consultar esta información.', 403);
   }

@@ -48,8 +48,25 @@ async function sugerirProductos(nombre, signal) {
     .slice(0, 5).map(({ nombre }) => nombre);
 }
 
+async function sugerirClientes(nombre, signal) {
+  if (nombre.length < 5) return [];
+  const campo = nombreSQL('u.nombre');
+  const filas = await ejecutarLectura(
+    'SELECT c.id_cliente AS id,u.nombre FROM tb_cliente c JOIN tb_usuarios u USING(id_usuario)' +
+    ' JOIN tb_roles r USING(id_rol) WHERE c.estado AND u.estado AND r.estado' +
+    ' AND left(' + campo + ',1)=left($1,1) AND abs(char_length(' + campo + ')-char_length($1))<=2' +
+    ' ORDER BY c.id_cliente LIMIT $2',
+    [nombre, 60], signal,
+  );
+  return filas.map((fila) => ({ fila, distancia: distancia(nombre, normalizarNombrePedido(fila.nombre)) }))
+    .filter((c) => c.distancia <= 2)
+    .sort((a, b) => a.distancia - b.distancia || a.fila.id - b.fila.id)
+    .slice(0, 2).map(({ fila }) => fila);
+}
+
 export async function prepararPropuesta(question, conversacion, signal) {
   if (signal.aborted || conversacion.controller.signal.aborted) throw new AppError('La propuesta fue cancelada.', 410);
+  if (conversacion.confirmando) throw new AppError('La confirmación está en curso.', 409);
   if (conversacion.borrador?.vence <= Date.now()) limpiarBorrador(conversacion);
   const turno = interpretarTurnoPedido(question, conversacion.borrador?.entrada);
   if (turno.prohibido) return { type: 'error', reason: 'prohibida', message: 'Esta acción no está disponible en la preparación de pedidos.' };
@@ -60,7 +77,23 @@ export async function prepararPropuesta(question, conversacion, signal) {
   if (turno.modalidadPendiente) return aclarar('La vista previa admite recogida. Confirma si lo recogerán en el local.', ['entrega']);
   if (!turno.borrador) return aclarar('Indica el cliente, el método de pago o las líneas que quieras agregar o corregir.', ['pedido']);
   const entrada = turno.borrador;
+  const propuestaAnterior = conversacion.propuesta;
   guardarBorrador(conversacion, entrada, VIGENCIA_MS);
+  const borradorActual = conversacion.borrador;
+  conversacion.propuestaEnEdicion = propuestaAnterior;
+  try {
+    return await validarBorrador(entrada, conversacion, borradorActual, signal);
+  } finally {
+    conversacion.propuestaEnEdicion = null;
+  }
+}
+
+async function validarBorrador(entrada, conversacion, borradorActual, signal) {
+  const comprobarVigencia = () => {
+    if (signal.aborted || conversacion.borrador !== borradorActual || borradorActual.vence <= Date.now()) {
+      throw new AppError('La propuesta ya no está disponible.', 410);
+    }
+  };
   if (entrada.invitado) return aclarar('La modalidad de invitado está pendiente. Indica un cliente registrado.', ['cliente']);
   if (!entrada.lineas?.length) return aclarar('¿Qué productos y cantidades deseas?', ['productos']);
   if (entrada.lineas.some((l) => /^pizzas?\b/.test(l.nombre) && !l.tamano)) return aclarar('¿Las pizzas serán medianas o grandes?', ['productos']);
@@ -81,19 +114,29 @@ export async function prepararPropuesta(question, conversacion, signal) {
     [entrada.clienteId ?? null, [...new Set(entrada.lineas.flatMap(({ nombre }) => [nombre, claveProducto(nombre)]).filter(Boolean))], 61, entrada.clienteNombre ?? null],
     signal,
   );
+  comprobarVigencia();
   const clientes = datos?.clientes ?? [];
   const exactos = entrada.clienteNombre ? clientes.filter((c) => normalizarNombrePedido(c.nombre) === entrada.clienteNombre) : clientes;
   const coincidencias = exactos.length ? exactos : clientes;
+  if (!coincidencias.length && entrada.clienteNombre) {
+    const alternativas = await sugerirClientes(entrada.clienteNombre, signal);
+    comprobarVigencia();
+    if (alternativas.length) return aclarar('Encontré clientes con nombres parecidos. Selecciona el número interno correcto.', ['cliente'], alternativas);
+  }
   if (coincidencias.length !== 1) return aclarar(coincidencias.length ? 'Hay más de un cliente con ese nombre. Indica el nombre completo o selecciona el número interno correcto.' : 'No encontré un cliente activo con esos datos.', ['cliente'], coincidencias);
   const cliente = coincidencias[0];
 
   const productos = [];
-  for (const linea of entrada.lineas) {
+  for (const [indice, linea] of entrada.lineas.entries()) {
     const exactos = datos.productos.filter((p) => normalizarNombrePedido(p.nombre) === linea.nombre);
     const candidatos = exactos.length ? exactos : datos.productos.filter((p) => claveProducto(p.nombre) === claveProducto(linea.nombre));
     if (candidatos.length !== 1 || datos.productos.length === 61) {
       const disponibles = datos.productos.filter((p) => p.categoria_activa && p.estado === 'Disponible').slice(0, 5).map((p) => p.nombre);
       const opciones = disponibles.length || candidatos.length ? disponibles : await sugerirProductos(linea.nombre, signal);
+      comprobarVigencia();
+      if (opciones.length) {
+        entrada.seleccionProducto = { indice, nombres: opciones };
+      }
       return aclarar(opciones.length ? 'Elige el nombre exacto de un producto del catálogo.' : 'No encontré el producto solicitado en el catálogo.', ['productos'], opciones);
     }
     productos.push({ id_producto: candidatos[0].id_producto, cantidad: linea.cantidad, tamano: linea.tamano });
@@ -124,11 +167,12 @@ export async function prepararPropuesta(question, conversacion, signal) {
   if (!Number.isFinite(total) || total > Number.MAX_SAFE_INTEGER / 100) throw new AppError('El total supera el límite de cálculo.', 400);
   if (signal.aborted || conversacion.controller.signal.aborted) throw new AppError('La propuesta fue cancelada.', 410);
 
+  comprobarVigencia();
   const proposalId = randomUUID();
   const creado = Date.now();
   const vence = creado + VIGENCIA_MS;
   guardarBorrador(conversacion, entrada, VIGENCIA_MS);
-  conversacion.propuesta = { id: proposalId, vence };
+  conversacion.propuesta = { id: proposalId, vence, clienteId: cliente.id, lineas, pago: entrada.pago, precios: calculadas.map((linea) => linea.precio) };
   const detalle = lineasVista.map((linea) => linea.cantidad + ' × ' + linea.producto +
     (linea.tamano ? ' ' + linea.tamano : '') + ' · ' + moneda.format(linea.subtotal));
   return {
@@ -141,7 +185,8 @@ export async function prepararPropuesta(question, conversacion, signal) {
 }
 
 export function cancelarPropuesta(conversacion, proposalId) {
-  const propuesta = conversacion.propuesta;
+  if (conversacion.confirmando) throw new AppError('La confirmación está en curso.', 409);
+  const propuesta = conversacion.propuesta ?? conversacion.propuestaEnEdicion;
   if (!propuesta || propuesta.id !== proposalId || propuesta.vence <= Date.now()) {
     throw new AppError('La propuesta no está disponible.', 410);
   }
