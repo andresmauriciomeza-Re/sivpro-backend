@@ -123,6 +123,9 @@ app.use((req, res) => {
 });
 
 app.use((err, req, res, next) => {
+  if (res.destroyed || req.signalChatbot?.aborted) return;
+  if (res.headersSent) return next(err);
+
   if (err instanceof AppError) {
     return res.status(err.statusCode).json({
       error: {
@@ -148,12 +151,14 @@ app.use((err, req, res, next) => {
     });
   }
 
-  if (err.type === 'entity.parse.failed') {
-    return res.status(400).json({
-      error: {
-        message: 'El cuerpo de la petición no es un JSON válido.',
-        statusCode: 400,
-      },
+  if (err.type === 'entity.parse.failed' || err.type === 'entity.too.large') {
+    const statusCode = err.type === 'entity.too.large' ? 413 : 400;
+    const message = statusCode === 413
+      ? 'El cuerpo de la petición supera el tamaño permitido.'
+      : 'El cuerpo de la petición no es un JSON válido.';
+    return res.status(statusCode).json({
+      ...(req.signalChatbot && { type: 'error', message }),
+      error: { message, statusCode },
     });
   }
 

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import AppError from '../errors/AppError.js';
 import { validarCrearVenta } from '../validators/ventas.validator.js';
-import { validarProductosDeBase } from './ventas.service.js';
+import { validarFechaRecogida, validarProductosDeBase } from './ventas.service.js';
 import { guardarBorrador, limpiarBorrador } from './chatbotConversacion.service.js';
 import { ejecutarLectura } from './chatbotLectura.service.js';
 import { interpretarTurnoPedido, normalizarNombrePedido } from './chatbotBorradores.service.js';
@@ -20,7 +20,7 @@ function claveProducto(valor) {
     .replace(/\b(hawaianas|mediterraneas)\b/g, (s) => s.slice(0, -1));
 }
 
-function distancia(a, b) {
+export function distanciaNombre(a, b) {
   let anterior = Array.from({ length: b.length + 1 }, (_, i) => i);
   for (let i = 1; i <= a.length; i++) {
     const actual = [i];
@@ -42,7 +42,7 @@ async function sugerirProductos(nombre, signal) {
       ' AND abs(char_length(' + sqlClave + ')-char_length($2))<=2 ORDER BY p.id_producto LIMIT $3',
     ['Disponible', clave, 60], signal,
   );
-  return filas.map(({ nombre }) => ({ nombre, distancia: distancia(clave, claveProducto(nombre)) }))
+  return filas.map(({ nombre }) => ({ nombre, distancia: distanciaNombre(clave, claveProducto(nombre)) }))
     .filter((fila) => fila.distancia <= 2)
     .sort((a, b) => a.distancia - b.distancia || a.nombre.localeCompare(b.nombre, 'es'))
     .slice(0, 5).map(({ nombre }) => nombre);
@@ -58,7 +58,7 @@ async function sugerirClientes(nombre, signal) {
     ' ORDER BY c.id_cliente LIMIT $2',
     [nombre, 60], signal,
   );
-  return filas.map((fila) => ({ fila, distancia: distancia(nombre, normalizarNombrePedido(fila.nombre)) }))
+  return filas.map((fila) => ({ fila, distancia: distanciaNombre(nombre, normalizarNombrePedido(fila.nombre)) }))
     .filter((c) => c.distancia <= 2)
     .sort((a, b) => a.distancia - b.distancia || a.fila.id - b.fila.id)
     .slice(0, 2).map(({ fila }) => fila);
@@ -75,8 +75,8 @@ export async function prepararPropuesta(question, conversacion, signal) {
     return { type: 'success', message: 'Borrador descartado.', data: { estado: 'cancelada' } };
   }
   if (turno.modalidadPendiente) return aclarar('La vista previa admite recogida. Confirma si lo recogerán en el local.', ['entrega']);
-  if (!turno.borrador) return aclarar('Indica el cliente, el método de pago o las líneas que quieras agregar o corregir.', ['pedido']);
-  const entrada = turno.borrador;
+  if (!turno.borrador && !turno.reanudar) return aclarar('Indica el cliente, el método de pago o las líneas que quieras agregar o corregir.', ['pedido']);
+  const entrada = turno.borrador ?? conversacion.borrador?.entrada ?? {};
   const propuestaAnterior = conversacion.propuesta;
   guardarBorrador(conversacion, entrada, VIGENCIA_MS);
   const borradorActual = conversacion.borrador;
@@ -95,6 +95,17 @@ async function validarBorrador(entrada, conversacion, borradorActual, signal) {
     }
   };
   if (entrada.invitado) return aclarar('La modalidad de invitado está pendiente. Indica un cliente registrado.', ['cliente']);
+  if (entrada.horaRecogida === null) {
+    return aclarar('Indica una hora de recogida para hoy, por ejemplo, «a las siete de la noche» o «a las 19:00».', ['horaRecogida']);
+  }
+  if (entrada.horaRecogida) {
+    try {
+      validarFechaRecogida(entrada.horaRecogida);
+    } catch (error) {
+      if (error instanceof AppError && error.statusCode === 400) return aclarar(error.message, ['horaRecogida']);
+      throw error;
+    }
+  }
   if (!entrada.lineas?.length) return aclarar('¿Qué productos y cantidades deseas?', ['productos']);
   if (entrada.lineas.some((l) => /^pizzas?\b/.test(l.nombre) && !l.tamano)) return aclarar('¿Las pizzas serán medianas o grandes?', ['productos']);
   if (!entrada.clienteId && !entrada.clienteNombre) return aclarar('¿Para qué cliente registrado deseas preparar el pedido?', ['cliente']);
@@ -128,11 +139,14 @@ async function validarBorrador(entrada, conversacion, borradorActual, signal) {
 
   const productos = [];
   for (const [indice, linea] of entrada.lineas.entries()) {
+    const nombreCanonico = claveProducto(linea.nombre);
     const exactos = datos.productos.filter((p) => normalizarNombrePedido(p.nombre) === linea.nombre);
-    const candidatos = exactos.length ? exactos : datos.productos.filter((p) => claveProducto(p.nombre) === claveProducto(linea.nombre));
+    const candidatos = exactos.length ? exactos : datos.productos.filter((p) => claveProducto(p.nombre) === nombreCanonico);
     if (candidatos.length !== 1 || datos.productos.length === 61) {
-      const disponibles = datos.productos.filter((p) => p.categoria_activa && p.estado === 'Disponible').slice(0, 5).map((p) => p.nombre);
-      const opciones = disponibles.length || candidatos.length ? disponibles : await sugerirProductos(linea.nombre, signal);
+      const disponibles = datos.productos.filter((p) => p.categoria_activa && p.estado === 'Disponible' &&
+        nombreCanonico && claveProducto(p.nombre).includes(nombreCanonico));
+      const nombres = [...new Set(disponibles.map((p) => p.nombre))].slice(0, 5);
+      const opciones = nombres.length || candidatos.length ? nombres : await sugerirProductos(linea.nombre, signal);
       comprobarVigencia();
       if (opciones.length) {
         entrada.seleccionProducto = { indice, nombres: opciones };
@@ -172,15 +186,16 @@ async function validarBorrador(entrada, conversacion, borradorActual, signal) {
   const creado = Date.now();
   const vence = creado + VIGENCIA_MS;
   guardarBorrador(conversacion, entrada, VIGENCIA_MS);
-  conversacion.propuesta = { id: proposalId, vence, clienteId: cliente.id, lineas, pago: entrada.pago, precios: calculadas.map((linea) => linea.precio) };
+  conversacion.propuesta = { id: proposalId, vence, clienteId: cliente.id, lineas, pago: entrada.pago, horaRecogida: entrada.horaRecogida, precios: calculadas.map((linea) => linea.precio) };
   const detalle = lineasVista.map((linea) => linea.cantidad + ' × ' + linea.producto +
     (linea.tamano ? ' ' + linea.tamano : '') + ' · ' + moneda.format(linea.subtotal));
   return {
     type: 'success',
     message: ['Vista previa para ' + cliente.nombre, ...detalle,
       'Total estimado ' + moneda.format(total), 'Método solicitado ' + entrada.pago,
+      ...(entrada.horaRecogida ? ['Recogida hoy a las ' + entrada.horaRecogida.slice(0, 5)] : []),
       'Confirma los datos antes de registrar el pedido por el panel.'].join('\n'),
-    data: { proposalId, expiresAt: new Date(vence).toISOString(), creadaEn: new Date(creado).toISOString(), estado: 'validada', cliente, lineas: lineasVista, total, metodoSolicitado: entrada.pago },
+    data: { proposalId, expiresAt: new Date(vence).toISOString(), creadaEn: new Date(creado).toISOString(), estado: 'validada', cliente, lineas: lineasVista, total, metodoSolicitado: entrada.pago, ...(entrada.horaRecogida && { horaRecogida: entrada.horaRecogida }) },
   };
 }
 

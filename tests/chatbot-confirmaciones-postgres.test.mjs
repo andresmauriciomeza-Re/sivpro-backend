@@ -8,7 +8,8 @@ import { confirmarPropuesta, buscarConfirmacion } from '../src/services/chatbotC
 
 test('PostgreSQL aislado: confirmación, concurrencia, recuperación y rollback', {
   skip: process.env.SIVPRO_CHATBOT_TEST_CLUSTER !== 'aislado-local',
-}, async () => {
+}, async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-02T18:00:00Z') });
   // La conexión solo se admite contra el clúster temporal local y su base dedicada.
   const url = new URL(process.env.DATABASE_URL);
   assert.equal(url.hostname, '127.0.0.1');
@@ -117,15 +118,21 @@ test('PostgreSQL aislado: confirmación, concurrencia, recuperación y rollback'
         assert.equal(conDatos.status, 200, ventas.message);
         assert.equal(ventas.type, 'success');
         assert.match(ventas.message, /8[.,]000/);
+        const respuestaPromedio = await enviar('¿Cuál fue el promedio por venta hoy?', vacia.conversationId);
+        const promedio = await respuestaPromedio.json();
+        assert.equal(respuestaPromedio.status, 200, promedio.message);
+        assert.equal(promedio.type, 'success', promedio.message);
+        assert.equal(promedio.data.rows[0].promedio, '8000.00');
       }
       const apertura = await enviar('Hazme un pedido de dos Bebidas', null);
       assert.equal(apertura.status, 200);
       const borrador = await apertura.json();
       assert.deepEqual(borrador.data.campos, ['cliente']);
-      const vista = await enviar('cliente #30; pago efectivo; productos dos "Bebida"', borrador.conversationId);
+      const vista = await enviar('cliente #30; pago efectivo; productos dos "Bebida" para recoger hoy a las 7 pm', borrador.conversationId);
       assert.equal(vista.status, 200);
       const { data: propuesta } = await vista.json();
       assert.equal(propuesta.estado, 'validada');
+      assert.equal(propuesta.horaRecogida, '19:00:00');
       const ruta = base + '/conversaciones/' + borrador.conversationId + '/propuestas/' + propuesta.proposalId + '/confirmacion';
       const clave = randomUUID();
       const confirmar = (confirmar, credenciales = headers) => fetch(ruta, {
@@ -142,6 +149,23 @@ test('PostgreSQL aislado: confirmación, concurrencia, recuperación y rollback'
       const { data } = await alta.json();
       assert.equal(data.total, 8000);
       assert.equal(data.pago.recibido, 0);
+      assert.equal(data.horaRecogida, propuesta.horaRecogida);
+      const guardada = await pool.query('SELECT hora_recogida::text AS hora FROM tb_venta WHERE id_venta=$1', [data.ventaId]);
+      assert.equal(guardada.rows[0].hora, propuesta.horaRecogida);
+      const consultaRecogida = await enviar('Hora de recogida del pedido #' + data.ventaId, borrador.conversationId);
+      const recogida = await consultaRecogida.json();
+      assert.equal(consultaRecogida.status, 200, recogida.message);
+      assert.equal(recogida.data.rows[0].horaRecogida, propuesta.horaRecogida);
+      assert.equal(recogida.data.tabla.columnas.find((columna) => columna.id === 'horaRecogida').tipo, 'texto');
+      const consultaPagos = await enviar('Lista los pagos pendientes', borrador.conversationId);
+      assert.equal(consultaPagos.status, 200);
+      const pendientes = (await consultaPagos.json()).data.rows;
+      assert.equal(pendientes.find((pago) => pago.id_venta === data.ventaId).saldo, '8000');
+      await pool.query("UPDATE tb_venta SET estado='Completado' WHERE id_venta=$1", [recibo.ventaId]);
+      const consultaSerie = await enviar('Serie de ventas del 2026-12-02', borrador.conversationId);
+      assert.equal(consultaSerie.status, 200);
+      const serie = (await consultaSerie.json()).data.serie;
+      assert.deepEqual(serie.puntos, [{ fecha: '2026-12-02', cantidad: 1, total: '8000' }]);
       const cancelar = await fetch(ruta.replace('/confirmacion', ''), { method: 'DELETE', headers });
       assert.equal(cancelar.status, 409);
       assert.equal((await cancelar.json()).error.code, 'PROPUESTA_REGISTRADA');

@@ -2,6 +2,8 @@
 import AppError from '../errors/AppError.js';
 import { ejecutarLectura, verificarPermisoLectura } from './chatbotLectura.service.js';
 
+import { tablaChatbot } from './chatbotResultados.service.js';
+
 const PERIODOS = [
   'hoy',
   'ayer',
@@ -88,11 +90,11 @@ export async function consultarVentas(
       FROM calendario
     )
     SELECT
-      COUNT(*)::integer AS cantidad,
-      COALESCE(SUM(v.monto), 0)::text AS total
-    FROM tb_venta v
-    CROSS JOIN limites l
-    WHERE v.fecha >= l.inicio
+      COUNT(v.id_venta)::integer AS cantidad,
+      COALESCE(SUM(v.monto), 0)::text AS total,
+      MIN(l.inicio)::text AS desde, (MIN(l.fin) - 1)::text AS hasta
+    FROM limites l
+    LEFT JOIN tb_venta v ON v.fecha >= l.inicio
       AND v.fecha < l.fin
       AND v.estado = $2
   `;
@@ -120,11 +122,22 @@ export async function consultarVentas(
     );
   }
 
+  const intervalo = { desde: resultado.desde ?? null, hasta: resultado.hasta ?? null };
+  const definicion = 'Ventas actualmente completadas, por fecha registrada';
+  const data = {
+    indicadores: [
+      { id: 'ventas_total', etiqueta: 'Total bruto', valor: resultado.total, unidad: 'moneda', moneda: 'COP', periodo: intervalo, definicion },
+      { id: 'ventas_cantidad', etiqueta: 'Ventas completadas', valor: cantidad, unidad: 'registro', periodo: intervalo, definicion },
+    ],
+    sugerencias: ['Compara ventas de hoy con ayer', 'Productos más vendidos', 'Lista los pagos pendientes']
+      .map((pregunta) => ({ etiqueta: pregunta, pregunta })),
+  };
   if (cantidad === 0) {
     return {
       type: 'empty',
       message:
         'No se encontraron ventas completadas durante el periodo solicitado.',
+      data,
     };
   }
 
@@ -137,7 +150,7 @@ export async function consultarVentas(
 
   return {
     type: 'success',
-
+    data,
     message:
       `${nombresPeriodo[periodo]} se registraron ` +
       `${cantidad} ventas actualmente completadas.\n\n` +
@@ -194,6 +207,10 @@ export async function consultarPedidos(
 
   return {
     type: 'success',
+    data: { tabla: tablaChatbot(filas), indicadores: [
+      { id: 'pedidos_pendientes', etiqueta: 'Pedidos pendientes', valor: total, unidad: 'registro',
+        definicion: 'Pedidos Por verificar, En espera o Por entregar' },
+    ], sugerencias: [{ etiqueta: 'Lista los pedidos pendientes', pregunta: 'Lista los pedidos pendientes' }] },
     message:
       `Actualmente hay ${total} pedidos pendientes.\n\n` +
       detalle,

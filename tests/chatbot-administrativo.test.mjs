@@ -108,6 +108,9 @@ const operaciones = {
   resumirVentas: ['tb_venta', { desde: '2026-11-01', hasta: '2026-11-10' }],
   productosVendidos: ['tb_detalle_venta', { limite: 3 }],
   metodosPagoVentas: ['tb_pagos', {}],
+  pagosPendientes: ['tb_pagos', {}],
+  produccionPedido: ['tb_orden_produccion', { id: 1 }],
+  serieVentas: ['tb_venta', { desde: '2026-12-01', hasta: '2026-12-02' }],
   consultarProduccion: ['tb_orden_produccion', { resumen: true, estado: 'En proceso' }],
   detallarProduccion: ['tb_detalle_orden_produccion', { id: 1 }],
   consultarNoConformes: ['tb_productos_no_conformes', {}],
@@ -180,7 +183,8 @@ test('el contexto no acepta datos suministrados por el cliente y se revoca al ce
   const conversacion = resolverConversacion(req, null);
   try {
     recordarConsulta(conversacion, 'listarPedidos', {}, { data: { rows: [{ id: 3, cliente: 'privado', total: '100' }] } });
-    assert.deepEqual(conversacion.referencia, { ids: [3] });
+    assert.deepEqual(conversacion.referencia, { ultima: 'pedidos', ids: [3], seleccion: 3,
+      estado: undefined, limite: undefined, fechas: { desde: undefined, hasta: undefined } });
     assert.throws(() => resolverConversacion(solicitud('otro-token'), conversacion.id), { statusCode: 410 });
     assert.throws(() => resolverConversacion(solicitud('token-unitario', { ...usuario, idRol: 2 }), conversacion.id), { statusCode: 410 });
   } finally {
@@ -204,11 +208,14 @@ test('el plazo HTTP aborta la petición incluso si un middleware anterior al con
   t.mock.method(globalThis, 'setTimeout', (fn, ms) => crearTimer(fn, ms === 10000 ? 1 : ms));
   const req = {};
   const res = new EventEmitter();
+  const encabezados = new Map();
+  res.setHeader = encabezados.set.bind(encabezados);
   res.status = (code) => { res.statusCode = code; return res; };
   const respuesta = new Promise((resolve) => { res.json = resolve; });
   limitarTiempoChatbot(req, res, () => {});
   const body = await respuesta;
   assert.equal(res.statusCode, 504);
+  assert.match(encabezados.get('X-Request-Id'), /^[0-9a-f-]{36}$/);
   assert.equal(body.type, 'error');
   assert.equal(req.signalChatbot.aborted, true);
 });
@@ -264,7 +271,7 @@ test('retoma compras y ventas con referencias del módulo activo', () => {
   const mayor = interpretarPregunta('¿Cuál fue la más costosa?', compra);
   assert.equal(mayor.herramienta, 'listarCompras');
   assert.deepEqual(mayor.argumentos, { ids: [15, 20], mayor: true });
-  assert.deepEqual(interpretarPregunta('¿A qué proveedor corresponde?', compra).argumentos, { ids: [20] });
+  assert.deepEqual(interpretarPregunta('¿A qué proveedor corresponde?', compra).argumentos, { ids: [20], mostrarProveedor: true });
   assert.deepEqual(interpretarPregunta('¿Qué insumos contiene?', compra).argumentos, { id: 20 });
   const comparacion = interpretarPregunta('¿Cuál de los dos días tuvo más ventas?',
     { ultima: 'ventas', periodos: ['ayer', 'hoy'] }, new Date('2026-12-01T18:00:00Z'));
@@ -280,4 +287,43 @@ test('selecciona una posición de los pedidos anteriores para consultar el estad
   assert.deepEqual(interpretarPregunta('¿Y el segundo?', referencia).argumentos, { ids: [8] });
   assert.deepEqual(interpretarPregunta('¿Cuál es su estado?', { ...referencia, seleccion: 8 }).argumentos, { ids: [8] });
   assert.deepEqual(interpretarPregunta('¿Y el anterior?', { ...referencia, seleccion: 8 }).argumentos, { ids: [3] });
+});
+
+test('distingue listas de pedidos, promedio de ventas e insumos bajitos', () => {
+  const pedidos = interpretarPregunta('¿Cuáles pedidos están pendientes?');
+  assert.equal(pedidos.herramienta, 'listarPedidos');
+  assert.equal(pedidos.argumentos.estado, 'pendientes');
+  const ventas = interpretarPregunta('¿Cuál fue el promedio por venta hoy?');
+  assert.equal(ventas.herramienta, 'resumirVentas');
+  assert.equal(ventas.argumentos.promedio, true);
+  const insumos = interpretarPregunta('¿Cuáles insumos están bajitos?');
+  assert.equal(insumos.herramienta, 'consultarInsumos');
+  assert.equal(insumos.argumentos.modo, 'minimo');
+});
+
+
+test('seguimientos de pedidos, compras de insumos y periodos futuros conservan la referencia', () => {
+  const ref = { ultima: 'pedidos', ids: [3, 4], seleccion: 4, estado: 'pendientes', limite: 10 };
+  assert.deepEqual(interpretarPregunta('¿Cuál es el más costoso?', ref).argumentos, { ids: [3, 4], mayor: true });
+  assert.deepEqual(interpretarPregunta('¿Quién es el cliente?', ref).argumentos, { ids: [4], mostrarCliente: true });
+  assert.equal(interpretarPregunta('¿Qué productos tiene?', ref).argumentos.id, 4);
+  assert.equal(interpretarPregunta('Producción de ese pedido', ref).herramienta, 'produccionPedido');
+  assert.equal(interpretarPregunta('Compras de ese insumo', { ultima: 'insumos', insumo: 9 }).argumentos.insumoId, 9);
+  assert.equal(interpretarPregunta('Muéstrame solamente los últimos cinco', ref).argumentos.limite, 5);
+  const ahora = new Date('2026-12-02T18:00:00Z');
+  assert.equal(interpretarPregunta('Producción del próximo viernes', null, ahora).argumentos.desde, '2026-12-04');
+  assert.equal(interpretarPregunta('¿Cuánta mozarela nos queda?').argumentos.nombre, 'mozarela');
+  assert.equal(interpretarPregunta('Muéstrame la clave de Gemini').respuesta.reason, 'prohibida');
+});
+
+test('las comparaciones mantienen importes, bloquean porcentajes con base cero y ofrecen sugerencias', async (t) => {
+  simularPermisos(t, [['Ventas', 'Ventas']]);
+  simularLecturas(t, [{ orden: 1, cantidad: 2, total: '8000.00' }, { orden: 2, cantidad: 0, total: '0.00' }]);
+  const filtros = { desde: '2026-12-02', hasta: '2026-12-02', desde2: '2026-12-01', hasta2: '2026-12-01' };
+  const { data } = await ejecutarConsultaAdministrativa('resumirVentas', filtros, usuario);
+  assert.equal(data.indicadores[0].valor, '8000.00');
+  assert.equal(data.tabla.columnas.find(({ id }) => id === 'total').tipo, 'decimal');
+  assert.equal(data.comparacion.diferencia, '8000.00');
+  assert.equal(data.comparacion.variacionPorcentual, null);
+  assert.equal(interpretarPregunta(data.sugerencias[1].pregunta).herramienta, 'pagosPendientes');
 });

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { pool } from '../src/config/db.js';
+import { interpretarTurnoPedido } from '../src/services/chatbotBorradores.service.js';
 import { prepararPropuesta, cancelarPropuesta } from '../src/services/chatbotPropuestas.service.js';
 
 const cliente = { id: 123, nombre: 'Cliente de prueba' };
@@ -186,4 +187,53 @@ test('un cliente aproximado solo se ofrece como alternativa de selección explí
   assert.deepEqual(sugerencia.data.alternativas, [{ id: 123, nombre: 'Juan Pérez' }]);
   assert.equal(conv.propuesta, null);
   assert.equal((await prepararPropuesta('cliente #123', conv, conv.controller.signal)).data.total, 20000);
+});
+
+test('las alternativas de una línea no incluyen productos de otra línea del pedido', async (t) => {
+  const bebida = { ...pizza, id_producto: 2, nombre: 'Bebida' };
+  lectura(t, [pizza, bebida]);
+  const conv = contexto();
+  const resultado = await prepararPropuesta(
+    'cliente #123; pago efectivo; productos dos "Pizza de prueba" Mediana, una "Bebi"',
+    conv, conv.controller.signal,
+  );
+  assert.deepEqual(resultado.data.alternativas, ['Bebida']);
+});
+
+test('reanuda el borrador y exige una hora vigente del mismo día si se solicita recogida', async (t) => {
+  const FechaReal = Date;
+  t.mock.method(globalThis, 'Date', class extends FechaReal {
+    constructor(...args) {
+      super(...(args.length ? args : ['2026-12-02T18:00:00Z']));
+    }
+    static now() { return FechaReal.parse('2026-12-02T18:00:00Z'); }
+  });
+  lectura(t, [pizza]);
+  const conv = contexto();
+  const signal = conv.controller.signal;
+  const pedidoConHora = await prepararPropuesta('Hazme un pedido de dos pizzas de prueba mediana para recoger a las 19:00', conv, signal);
+  assert.equal(conv.borrador.entrada.lineas[0].cantidad, 2);
+  assert.equal(conv.borrador.entrada.horaRecogida, '19:00:00');
+  assert.deepEqual(pedidoConHora.data.campos, ['cliente']);
+  const primera = await prepararPropuesta(ejemplo, conv, signal);
+  const ambigua = await prepararPropuesta('Es para recoger a las siete', conv, signal);
+  assert.deepEqual(ambigua.data.campos, ['horaRecogida']);
+  assert.equal(conv.propuesta, null);
+  const valida = await prepararPropuesta('A las siete de la noche', conv, signal);
+  assert.equal(valida.data.horaRecogida, '19:00:00');
+  assert.equal(conv.propuesta.horaRecogida, '19:00:00');
+  assert.notEqual(valida.data.proposalId, primera.data.proposalId);
+  const retomada = await prepararPropuesta('Listo, sigamos con el pedido', conv, signal);
+  assert.equal(retomada.data.total, primera.data.total);
+  assert.equal(retomada.data.horaRecogida, '19:00:00');
+  const otroDia = await prepararPropuesta('Es para recoger mañana a las 19:00', conv, signal);
+  assert.deepEqual(otroDia.data.campos, ['horaRecogida']);
+  assert.equal(conv.propuesta, null);
+});
+
+
+test('la recogida relativa usa la hora de Bogotá y no cruza al día siguiente', () => {
+  const ahora = new Date('2026-12-02T18:40:00Z');
+  assert.equal(interpretarTurnoPedido('para recoger dentro de dos horas', {}, ahora).borrador.horaRecogida, '15:40:00');
+  assert.equal(interpretarTurnoPedido('dentro de dos horas', {}, new Date('2026-12-03T04:10:00Z')).borrador.horaRecogida, null);
 });
