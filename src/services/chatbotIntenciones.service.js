@@ -141,6 +141,12 @@ export function interpretarPregunta(pregunta, referencia, ahora = new Date()) {
   const texto = corregir(cita ? crudo.replace(normalizar(cita[0]), ' ') : nombre ? crudo.replace(normalizar(nombre), ' ') : crudo);
   const hoy = fechaLocal(ahora);
 
+  const insumos = /\binsumos?\b/.test(texto);
+  const requiereDisponibilidad = /\b(?:suficientes?|disponibilidad|disponibles?|alcanza\w*|faltan?)\b/.test(texto);
+  const tieneDestino = /\b(?:pedidos?|produccion|producir|preparar\w*)\b/.test(texto);
+  const consultaConsumo = /\b(?:consumo|consumid[oa]s?|consum(?:io|ieron|imos)|gast(?:o|amos|aron))\b/.test(texto);
+  if (insumos && (consultaConsumo || (requiereDisponibilidad && tieneDestino))) return pendiente();
+
   if (referencia?.ultima === 'produccion' && !/\bpedidos?\b/.test(crudo)) {
     const { desde, hasta, estado } = referencia;
     if (/\b(?:esas ordenes|de esas|cuales)\b/.test(crudo) && /\bpendientes?\b/.test(crudo)) {
@@ -238,7 +244,7 @@ export function interpretarPregunta(pregunta, referencia, ahora = new Date()) {
   if (!fecha) return aclarar('Indica una fecha válida o un rango en orden, por ejemplo 01/12/2026 a 05/12/2026.');
   const fechas = rango(fecha, hoy);
   const lista = /\b(?:ultim[oa]s?|recientes?|listad[oa]|muestra\w*|lista\w*|top|historial)\b/.test(texto);
-  const id = Number(/\b(?:pedido|venta|orden|insumo)\s*(?:numero\s*|#\s*)?(\d{1,10})\b/.exec(texto)?.[1]) || undefined;
+  const id = Number(/\b(?:pedido|venta|orden(?: de produccion)?|insumo)\s*(?:numero\s*|#\s*)?(\d{1,10})\b/.exec(texto)?.[1]) || undefined;
   if (id && id > 2147483647) return aclarar('Indica un identificador válido.');
   const compras = /\bcompras?\b/.test(texto);
   const ventas = /\b(?:ventas?|vend\w*|factur\w*)\b/.test(texto);
