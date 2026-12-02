@@ -42,6 +42,7 @@ if (process.env.NODE_ENV === 'production') {
 
 app.use(
   cors({
+    exposedHeaders: ['X-Request-Id'],
     origin: (origen, callback) => {
       const normalizado =
         typeof origen === 'string' ? origen.trim().replace(/\/$/, '') : '';

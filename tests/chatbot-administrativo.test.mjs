@@ -327,3 +327,15 @@ test('las comparaciones mantienen importes, bloquean porcentajes con base cero y
   assert.equal(data.comparacion.variacionPorcentual, null);
   assert.equal(interpretarPregunta(data.sugerencias[1].pregunta).herramienta, 'pagosPendientes');
 });
+
+test('distingue existencias y requerimientos de disponibilidad para un pedido y consumo histórico', () => {
+  for (const pregunta of [
+    '¿Hay insumos suficientes para producir el pedido #7?',
+    '¿Qué insumos faltan para el pedido #7?',
+    '¿Cuál fue el consumo de insumos en producción ayer?',
+  ]) {
+    assert.equal(interpretarPregunta(pregunta).respuesta?.reason, 'no_implementada');
+  }
+  assert.equal(interpretarPregunta('Lista los insumos disponibles').herramienta, 'consultarInsumos');
+  assert.equal(interpretarPregunta('Insumos requeridos en la orden de producción #7').herramienta, 'detallarProduccion');
+});
