@@ -53,7 +53,7 @@ export async function consultarChatbotController(req, res, next) {
   try {
     conversacion = resolverConversacion(req, conversationId);
     const resultado = await procesarConsultaChatbot({
-      pregunta, usuario: req.usuario, conversacion, signalExterno: signal,
+      pregunta, usuario: req.usuario, conversacion, permisosVigentes: req.permisosVigentes, signalExterno: signal,
     });
 
     if (signal.aborted || res.destroyed) {
