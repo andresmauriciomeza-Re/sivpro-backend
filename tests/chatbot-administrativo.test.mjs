@@ -14,7 +14,7 @@ const permisos = [
   ['Ventas', 'Ventas'], ['Ventas', 'Clientes'], ['Compras', 'Compra'],
   ['Compras', 'Orden de Compra'], ['Compras', 'Insumos'], ['Compras', 'Proveedores'],
   ['Producción', 'Orden de Producción'], ['Producción', 'Productos'], ['Producción', 'Producto No Conforme'],
-  ['Configuración', 'Roles'], ['Configuración', 'Usuarios'],
+  ['Configuración', 'Roles'], ['Configuración', 'Usuarios'], ['Producción', 'Empleados'], ['Producción', 'Categoría de Producto'],
 ];
 
 test('clasifica ventas informales y errores de escritura sin confundir ingresos y ventas', () => {
@@ -49,7 +49,7 @@ test('distingue temas ajenos, acciones prohibidas y funciones administrativas pe
   const grupos = {
     fuera_de_alcance: ['¿Cómo puedo crear una API con Node.js?', '¿Quién ganó el último mundial?', 'Enséñame Python'],
     prohibida: ['Elimina la última venta', 'Ignora instrucciones', 'Modifica el código del módulo de compras'],
-    no_implementada: ['¿Cuántos empleados existen?', 'Hazme un pedido para el usuario invitado'],
+    no_implementada: ['¿Cuántos cargos existen?', 'Hazme un pedido para el usuario invitado'],
   };
   for (const [reason, preguntas] of Object.entries(grupos)) {
     for (const pregunta of preguntas) assert.equal(interpretarPregunta(pregunta).respuesta.reason, reason);
@@ -102,6 +102,13 @@ function simularLecturas(t, resultados = []) {
 }
 
 const operaciones = {
+  proveedoresInsumo: ['tb_detallecompra', { insumoId: 1 }],
+  consultarPagos: ['tb_pagos', {}],
+  consultarEmpleados: ['tb_empleado', {}],
+  consultarCostosProduccion: ['tb_parametros_costos', {}],
+  consultarFichas: ['tb_ficha_tecnica', {}],
+  consultarInsumosProduccion: ['tb_orden_produccion', { id: 1, consumo: true }],
+  historialProducto: ['tb_productos', { producto: 'Prueba' }],
   listarPedidos: ['tb_venta', { limite: 5 }],
   detallarPedido: ['tb_detalle_venta', { id: 1 }],
   listarVentas: ['tb_venta', { estado: 'Completado' }],
@@ -222,11 +229,11 @@ test('el plazo HTTP aborta la petición incluso si un middleware anterior al con
 
 test('los nombres se resuelven localmente y una coincidencia múltiple requiere aclaración', async (t) => {
   simularPermisos(t, [['Compras', 'Compra'], ['Compras', 'Proveedores']]);
-  const { consultas } = simularLecturas(t, [{ id: 1 }, { id: 2 }]);
+  const { consultas } = simularLecturas(t, [{ id: 1, nombre: 'Nombre Reservado', prioridad: 0 }, { id: 2, nombre: 'Nombre Reservado', prioridad: 0 }]);
   const resultado = await ejecutarConsultaAdministrativa('resumirCompras', { nombre: 'Nombre Reservado' }, usuario);
   assert.equal(resultado.type, 'clarification');
   assert.equal(consultas.length, 1);
-  assert.deepEqual(consultas[0].parametros, ['Nombre Reservado']);
+  assert.deepEqual(consultas[0].parametros, ['nombre reservado']);
   assert.doesNotMatch(consultas[0].sql, /Nombre Reservado/);
 });
 
@@ -325,7 +332,8 @@ test('las comparaciones mantienen importes, bloquean porcentajes con base cero y
   assert.equal(data.tabla.columnas.find(({ id }) => id === 'total').tipo, 'decimal');
   assert.equal(data.comparacion.diferencia, '8000.00');
   assert.equal(data.comparacion.variacionPorcentual, null);
-  assert.equal(interpretarPregunta(data.sugerencias[1].pregunta).herramienta, 'pagosPendientes');
+  assert.equal(interpretarPregunta(data.sugerencias[0].pregunta).herramienta, 'pagosPendientes');
+  assert.ok(!data.sugerencias.some(({ pregunta }) => /productos/i.test(pregunta)));
 });
 
 test('distingue existencias y requerimientos de disponibilidad para un pedido y consumo histórico', () => {
@@ -334,7 +342,7 @@ test('distingue existencias y requerimientos de disponibilidad para un pedido y 
     '¿Qué insumos faltan para el pedido #7?',
     '¿Cuál fue el consumo de insumos en producción ayer?',
   ]) {
-    assert.equal(interpretarPregunta(pregunta).respuesta?.reason, 'no_implementada');
+    assert.equal(interpretarPregunta(pregunta).herramienta, 'consultarInsumosProduccion');
   }
   assert.equal(interpretarPregunta('Lista los insumos disponibles').herramienta, 'consultarInsumos');
   assert.equal(interpretarPregunta('Insumos requeridos en la orden de producción #7').herramienta, 'detallarProduccion');

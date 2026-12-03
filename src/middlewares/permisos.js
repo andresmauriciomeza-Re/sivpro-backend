@@ -6,7 +6,7 @@ import { obtenerPermisos } from '../services/auth.service.js';
 // con la MISMA lógica que usa el login (rol base + roles extra del empleado
 // vigente). El estado también se verifica aquí: un token emitido antes de
 // desactivar la cuenta ya no debe poder usar rutas sensibles.
-export function requierePermiso({ modulo, nombre, privilegio, mensaje }) {
+export function requierePermiso({ modulo, nombre, privilegio, mensaje, guardarPermisos = false }) {
   return async (req, res, next) => {
     try {
       let idRol = req.usuario.idRol;
@@ -31,6 +31,7 @@ export function requierePermiso({ modulo, nombre, privilegio, mensaje }) {
       if (!permitido) {
         return next(new AppError(mensaje, 403));
       }
+      if (guardarPermisos) req.permisosVigentes = permisos;
       next();
     } catch (error) {
       next(error);

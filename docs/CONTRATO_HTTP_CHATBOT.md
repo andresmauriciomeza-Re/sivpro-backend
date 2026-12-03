@@ -15,9 +15,15 @@ La base es `/api/chatbot`. Cada operación exige `Authorization: Bearer <JWT>`. 
 
 Enviar `conversationId: null` al abrir en React y reutilizar el UUID devuelto. La omisión permite consultas sin estado y omite ese campo, mientras que el frontend local exige UUID en toda respuesta exitosa de consulta. El servidor valida el contexto legado e interpreta seguimientos desde la referencia que conserva en memoria. Se recomienda enviar `context: []` como hace React.
 
+## Conversación y consultas administrativas
+
+Las respuestas de cortesía se resuelven en el backend con el primer nombre válido de la cuenta autenticada y la hora de America/Bogota. Una pregunta posterior al saludo se procesa en el mismo turno. Para conservar el tema y periodo o seleccionar una coincidencia, reutilizar el mismo `conversationId` y token.
+
+Las consultas deterministas usan directamente la herramienta correspondiente. Cuando se necesita Gemini, se envía una sola solicitud con vocabulario empresarial, marcadores y herramientas de lectura autorizadas pertinentes. Los nombres, importes, IDs, historial y resultados permanecen en el servidor. La [matriz de cobertura](COBERTURA_CHATBOT.md) describe las operaciones, filtros y permisos.
+
 ## Respuestas de consulta y preparación
 
-El sobre siempre lleva `type` y `message` para respuestas de aplicación. Los tipos son `success`, `empty`, `clarification` y `error`. En aclaraciones y errores en 200 puede venir `reason` como `ambigua`, `no_implementada`, `prohibida` o `fuera_de_alcance`. Mostrar `message` como texto. Algunos resultados administrativos incluyen `data.rows` con objetos cuyos campos dependen de la herramienta. El formato de importes administrativos sigue el tipo que devuelve cada proyección. Por ejemplo, los importes en el promedio de ventas pueden ser cadenas decimales. Los campos estructurados opcionales se detallan en Resultados estructurados aditivos.
+El sobre siempre lleva `type` y `message` para respuestas de aplicación. Los tipos son `success`, `empty`, `clarification` y `error`. Las aclaraciones, los errores de aplicación y las entidades ausentes pueden incluir `reason` con valores como `ambigua`, `no_implementada`, `prohibida`, `fuera_de_alcance` o `entidad_no_encontrada`. Un saldo registrado de cero puede ser `success`. Mostrar `message` como texto. Algunos resultados administrativos incluyen `data.rows` con objetos cuyos campos dependen de la herramienta. El formato de importes administrativos sigue el tipo que devuelve cada proyección. Por ejemplo, los importes en el promedio de ventas pueden ser cadenas decimales. Los campos estructurados opcionales se detallan en Resultados estructurados aditivos.
 
 Para abrir un pedido se puede enviar `{"question":"Hazme un pedido de dos Bebidas","conversationId":null,"context":[]}`. Con un catálogo sintético como el de la prueba se obtiene un objeto de aclaración con el UUID de la conversación y estos datos.
 
@@ -105,7 +111,7 @@ Las respuestas con middleware de plazo devuelven `X-Request-Id` para correlacion
 | `comparacion` | `periodos` y `valores` tienen dos elementos en el orden solicitado. Incluye `moneda`, `unidad`, `mismaDuracion`, `estado`, `diferencia` y `variacionPorcentual`. La diferencia resta la segunda cifra de la primera. El porcentaje es null cuando la base es cero, faltan datos o las duraciones difieren. |
 | `serie` | `{id,granularidad,moneda,periodo,puntos}`. Serie diaria de hasta 31 días de ventas completadas. Cada punto tiene `fecha`, `cantidad` y `total`. Los días sin ventas completadas quedan fuera de los puntos. `data.rows` ofrece los primeros 20 puntos como vista previa. |
 | `sugerencias` | Hasta tres objetos `{etiqueta,pregunta}`. Enviar `pregunta` como un turno normal de POST /consulta. El backend comprueba permisos nuevamente al ejecutar. |
-| `alternativas` | Los candidatos de búsquedas administrativas aproximadas son hasta cinco nombres de registros del módulo consultado. Para confirmarlos, enviar una nueva consulta con el nombre exacto entre comillas. Los borradores conservan su contrato de alternativas por línea. |
+| `alternativas` | Los candidatos de búsquedas administrativas aproximadas son hasta cinco nombres de registros del módulo consultado. Para confirmarlos, enviar el nombre completo o «opción 2» en la misma conversación. También se puede formular otra consulta con el nombre exacto entre comillas. Los borradores conservan su contrato de alternativas por línea. |
 
 Los pedidos pueden exponer `data.rows[].horaRecogida` en HH:mm:ss. Para pedidos locales la proyección es null. «Horarios de recogida de los pedidos» filtra pedidos con hora registrada. Las ventas muestran saldos pendientes por pago registrado, y el ranking ascendente cuenta unidades de productos con alguna venta completada. Las consultas de producción por pedido requieren Lectura de Ventas y Orden de Producción. El seguimiento de compras de un insumo requiere Lectura de Compra e Insumos. El costo por unidad de compra se interpreta junto con la medida de la línea.
 

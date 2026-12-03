@@ -56,7 +56,10 @@ export async function consultarGemini({
         contents: [{ role: 'user', parts: [{ text: pregunta }] }],
         tools: [{ functionDeclarations: declaraciones }],
         toolConfig: { functionCallingConfig: { mode: 'ANY', allowedFunctionNames: nombres } },
-        generationConfig: { temperature: 0, maxOutputTokens: 512, candidateCount: 1 },
+        generationConfig: {
+          temperature: 0, maxOutputTokens: 512, candidateCount: 1,
+          ...(modelo === 'gemini-3.5-flash-lite' && { thinkingConfig: { thinkingLevel: 'MINIMAL' } }),
+        },
       }),
     });
 

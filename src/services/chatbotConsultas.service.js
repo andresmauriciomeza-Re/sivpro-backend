@@ -51,7 +51,8 @@ const permisoVentas = [['Ventas', 'Ventas']];
 export async function consultarVentas(
   parametros,
   usuario,
-  signal
+  signal,
+  permisos
 ) {
   const periodo = parametros?.periodo;
 
@@ -65,7 +66,7 @@ export async function consultarVentas(
     );
   }
 
-  await verificarPermisoLectura(usuario, permisoVentas);
+  await verificarPermisoLectura(usuario, permisoVentas, permisos);
 
   const sql = `
     WITH calendario AS (
@@ -129,7 +130,8 @@ export async function consultarVentas(
       { id: 'ventas_total', etiqueta: 'Total bruto', valor: resultado.total, unidad: 'moneda', moneda: 'COP', periodo: intervalo, definicion },
       { id: 'ventas_cantidad', etiqueta: 'Ventas completadas', valor: cantidad, unidad: 'registro', periodo: intervalo, definicion },
     ],
-    sugerencias: ['Compara ventas de hoy con ayer', 'Productos más vendidos', 'Lista los pagos pendientes']
+    sugerencias: ['Compara ventas de hoy con ayer', ...(permisos?.some((p) =>
+      p.modulo === 'Producción' && p.nombre === 'Productos' && p.privilegios.includes('Ver')) ? ['Productos más vendidos'] : []), 'Lista los pagos pendientes']
       .map((pregunta) => ({ etiqueta: pregunta, pregunta })),
   };
   if (cantidad === 0) {
@@ -161,13 +163,14 @@ export async function consultarVentas(
 export async function consultarPedidos(
   parametros,
   usuario,
-  signal
+  signal,
+  permisos
 ) {
   if (Object.keys(parametros ?? {}).length !== 0) {
     throw new AppError('Parámetros no válidos.', 400);
   }
 
-  await verificarPermisoLectura(usuario, permisoVentas);
+  await verificarPermisoLectura(usuario, permisoVentas, permisos);
 
   const filas = await ejecutarLectura(
     `
@@ -217,7 +220,7 @@ export async function consultarPedidos(
   };
 }
 
-export async function ejecutarHerramienta(nombre, parametros, usuario, signal) {
+export async function ejecutarHerramienta(nombre, parametros, usuario, signal, permisos) {
   if (!HERRAMIENTAS_CHATBOT.some((herramienta) => herramienta.name === nombre)) {
     throw new AppError('La operación solicitada no está permitida.', 400);
   }
@@ -228,9 +231,9 @@ export async function ejecutarHerramienta(nombre, parametros, usuario, signal) {
 
   switch (nombre) {
     case 'consultarVentas':
-      return consultarVentas(parametros, usuario, signal);
+      return consultarVentas(parametros, usuario, signal, permisos);
     case 'consultarPedidos':
-      return consultarPedidos(parametros, usuario, signal);
+      return consultarPedidos(parametros, usuario, signal, permisos);
     case 'solicitarAclaracion':
       return {
         type: 'clarification',

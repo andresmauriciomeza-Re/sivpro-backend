@@ -15,6 +15,8 @@ const ENTRADA = {
   declaraciones: HERRAMIENTAS_CHATBOT,
 };
 const USUARIO = { id: 'usuario-prueba', idRol: 1 };
+const PERMISOS_VENTAS = [{ modulo: 'Ventas', nombre: 'Ventas', privilegios: ['Ver'] }];
+const PREGUNTA_SEMANTICA = '¿Cómo rindió la caja hoy?';
 const fetchReal = globalThis.fetch;
 
 function configurar(t) {
@@ -38,7 +40,7 @@ function llamada(name, args) {
 }
 
 function consulta(pregunta, usuario = USUARIO, signalExterno) {
-  return procesarConsultaChatbot({ pregunta, usuario, signalExterno });
+  return procesarConsultaChatbot({ pregunta, usuario, signalExterno, permisosVigentes: PERMISOS_VENTAS });
 }
 
 test('Gemini recibe un solo turno, las instrucciones y el catálogo cerrado por REST', async (t) => {
@@ -127,15 +129,17 @@ test('sólo se envían frases genéricas y se descartan resultados previos y ent
     const body = JSON.parse(opciones.body);
     texto = body.contents[0].parts[0].text;
     assert.ok(!opciones.body.includes('dato reservado'));
+    assert.doesNotMatch(opciones.body, /nombre reservado/i);
     return respuestaGemini(llamada('solicitarAclaracion'));
   });
   const resultado = await procesarConsultaChatbot({
-    pregunta: '  ¿CUÁNTO   VENDIMOS?  ',
+    pregunta: '  ¿CÓMO   RINDIÓ LA CAJA DE «Nombre Reservado»?  ',
     contexto: [{ role: 'assistant', content: 'dato reservado' }],
     usuario: USUARIO,
+    permisosVigentes: PERMISOS_VENTAS,
   });
   assert.equal(resultado.type, 'clarification');
-  assert.equal(texto, '¿Cuánto vendimos?');
+  assert.equal(texto, 'como rindio la caja de [dato]');
 
   for (const pregunta of [
     '¿Cuánto vendimos hoy al cliente de persona@example.test?',
@@ -149,7 +153,7 @@ test('sólo se envían frases genéricas y se descartan resultados previos y ent
   assert.equal(proveedor.mock.callCount(), 1);
 });
 
-test('se validan argumentos de Gemini antes de iniciar consultas de permisos o datos', async (t) => {
+test('se validan argumentos de Gemini antes de iniciar la consulta de datos empresarial', async (t) => {
   configurar(t);
   let seleccion;
   t.mock.method(globalThis, 'fetch', async () => respuestaGemini(seleccion));
@@ -164,8 +168,7 @@ test('se validan argumentos de Gemini antes de iniciar consultas de permisos o d
     llamada('solicitarAclaracion', null),
   ]) {
     seleccion = caso;
-    const pregunta = caso.functionCall.name === 'consultarPedidos' ? 'Pedidos pendientes' : 'Ventas hoy';
-    await assert.rejects(consulta(pregunta), { statusCode: 400 });
+    await assert.rejects(consulta(PREGUNTA_SEMANTICA), { statusCode: 400 });
   }
   assert.equal(permisos.mock.callCount(), 0);
   assert.equal(conexion.mock.callCount(), 0);
@@ -180,11 +183,11 @@ test('los cupos se limitan por proceso y usuario, y se liberan tras cancelar', a
     usuario: { id: `usuario-${i}` }, controller: new AbortController(),
   }));
   const pendientes = solicitudes.map(({ usuario, controller }) =>
-    assert.rejects(consulta('Ventas hoy', usuario, controller.signal), { statusCode: 504 }));
+    assert.rejects(consulta(PREGUNTA_SEMANTICA, usuario, controller.signal), { statusCode: 504 }));
   try {
     await siguienteTurno();
-    await assert.rejects(consulta('Ventas hoy', solicitudes[0].usuario), { statusCode: 429 });
-    await assert.rejects(consulta('Ventas hoy', { id: 'cuarto' }), { statusCode: 429 });
+    await assert.rejects(consulta(PREGUNTA_SEMANTICA, solicitudes[0].usuario), { statusCode: 429 });
+    await assert.rejects(consulta(PREGUNTA_SEMANTICA, { id: 'cuarto' }), { statusCode: 429 });
   } finally {
     for (const { controller } of solicitudes) controller.abort();
     await Promise.all(pendientes);
@@ -204,8 +207,14 @@ test('al alcanzar el límite de tiempo el servicio aborta la llamada activa', as
       signal.addEventListener('abort', () => reject(signal.reason), { once: true });
     });
   });
-  await assert.rejects(consulta('Ventas hoy'), { statusCode: 504, message: /tardó demasiado/ });
+  await assert.rejects(consulta(PREGUNTA_SEMANTICA), { statusCode: 504, message: /tardó demasiado/ });
   assert.equal(signal.aborted, true);
+});
+
+test('no llama a Gemini cuando el tema inferido carece de herramientas autorizadas', async (t) => {
+  const proveedor = t.mock.method(globalThis, 'fetch', () => assert.fail('La consulta carece de permiso'));
+  await assert.rejects(consulta('¿Qué ingredientes se están acabando?'), { statusCode: 403 });
+  assert.equal(proveedor.mock.callCount(), 0);
 });
 
 function permisosDePrueba(t, { rol = 'Administrador', permitido = true } = {}) {

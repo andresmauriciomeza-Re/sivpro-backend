@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import AppError from '../errors/AppError.js';
+import { normalizarNombrePedido } from './chatbotBorradores.service.js';
 
 const INACTIVIDAD = 15 * 60_000;
 const CAPACIDAD = 256;
@@ -12,6 +13,7 @@ function eliminar(conversacion) {
   conversaciones.delete(conversacion.id);
   clearTimeout(conversacion.temporizador);
   conversacion.referencia = null;
+  conversacion.seleccionLectura = null;
   limpiarBorrador(conversacion);
   conversacion.controller.abort();
 }
@@ -54,7 +56,24 @@ export function cerrarConversacion(req, id) {
   eliminar(resolverConversacion(req, id, { renovarVigencia: false }));
 }
 
-export function recordarConsulta(conversacion, herramienta, argumentos, resultado) {
+export function resolverSeleccionLectura(conversacion, pregunta) {
+  const pendiente = conversacion?.seleccionLectura;
+  if (!pendiente) return null;
+  const texto = normalizarNombrePedido(pregunta).replace(/^[¿¡]+|[?.!]+$/g, '').trim();
+  const opcion = /^(?:elige |selecciona |la )?(?:opcion )?(\d{1,2})$/.exec(texto);
+  const nombre = texto.replace(/^(?:elige|selecciona)\s+/, '').replace(/^["“]|["”]$/g, '');
+  const coincidencias = opcion ? [] : pendiente.candidatas.filter((f) => normalizarNombrePedido(f.nombre) === nombre);
+  const candidata = opcion ? pendiente.candidatas[Number(opcion[1]) - 1] : coincidencias.length === 1 ? coincidencias[0] : undefined;
+  if (!candidata && (opcion || coincidencias.length > 1)) return { respuesta: {
+    type: 'clarification', reason: 'ambigua', message: 'Indica el número de una de las opciones mostradas.',
+  } };
+  conversacion.seleccionLectura = null;
+  return candidata ? {
+    herramienta: pendiente.herramienta, argumentos: pendiente.argumentos, campo: pendiente.campo, id: candidata.id,
+  } : null;
+}
+
+function recordarReferencia(conversacion, herramienta, argumentos, resultado) {
   if (!conversacion || conversacion.controller.signal.aborted) return;
   if (herramienta === 'listarPedidos' && !argumentos.conteo) {
     const filas = resultado.data?.rows ?? [];
@@ -96,6 +115,47 @@ export function recordarConsulta(conversacion, herramienta, argumentos, resultad
   } else if (!['detallarPedido', 'listarPedidos', 'produccionPedido'].includes(herramienta)) {
     conversacion.referencia = null;
   }
+}
+
+const TEMAS_LECTURA = {
+  consultarVentas: 'ventas', listarVentas: 'ventas', resumirVentas: 'ventas', serieVentas: 'ventas',
+  metodosPagoVentas: 'ventas', consultarPagos: 'ventas', pagosPendientes: 'ventas', productosVendidos: 'ventas',
+  listarPedidos: 'pedidos', consultarPedidos: 'pedidos', detallarPedido: 'pedidos', produccionPedido: 'pedidos',
+  consultarProduccion: 'produccion', detallarProduccion: 'produccion', consultarInsumosProduccion: 'produccion',
+  consultarInsumos: 'insumos', consultarPresentaciones: 'insumos', categoriasInsumos: 'insumos', proveedoresInsumo: 'insumos',
+  listarCompras: 'compras', resumirCompras: 'compras', consultarInsumosComprados: 'compras', consultarOrdenesCompra: 'compras',
+  consultarProductos: 'productos', historialProducto: 'productos', consultarFichas: 'productos',
+  consultarClientes: 'clientes', consultarProveedores: 'proveedores', consultarDevoluciones: 'devoluciones',
+  consultarNoConformes: 'produccion',
+};
+const ADMITEN_PERIODO = new Set([
+  'consultarVentas', 'listarVentas', 'resumirVentas', 'serieVentas', 'metodosPagoVentas', 'consultarPagos',
+  'pagosPendientes', 'productosVendidos', 'listarPedidos', 'consultarProduccion', 'detallarProduccion',
+  'listarCompras', 'resumirCompras', 'consultarInsumosComprados', 'consultarOrdenesCompra',
+  'consultarDevoluciones', 'consultarNoConformes', 'historialProducto', 'proveedoresInsumo',
+]);
+
+export function recordarConsulta(conversacion, herramienta, argumentos, resultado, fechaTurno) {
+  if (!conversacion || conversacion.controller.signal.aborted) return;
+  const anterior = conversacion.referencia;
+  recordarReferencia(conversacion, herramienta, argumentos, resultado);
+  if (fechaTurno === undefined) return;
+  const ultima = TEMAS_LECTURA[herramienta];
+  if (!ultima) return;
+  const base = conversacion.referencia?.ultima === ultima ? conversacion.referencia : {};
+  const mismaArea = anterior?.ultima === ultima;
+  const rango = argumentos.desde ? { desde: argumentos.desde, hasta: argumentos.hasta }
+    : herramienta === 'consultarVentas' ? resultado.data?.indicadores?.[0]?.periodo ?? fechaTurno : null;
+  const periodo = rango?.desde && rango?.hasta ? { desde: rango.desde, hasta: rango.hasta } : undefined;
+  const catalogo = ['consultarInsumos', 'consultarProductos', 'consultarClientes', 'consultarProveedores'].includes(herramienta);
+  const entidad = (catalogo && resultado.data?.rows?.length === 1 ? resultado.data.rows[0].nombre : undefined) ??
+    argumentos.cliente ?? argumentos.nombre ?? argumentos.insumo ?? argumentos.producto;
+  const { periodo: relativo, ...filtros } = argumentos;
+  conversacion.referencia = {
+    ...base, ultima, herramienta, argumentos: filtros, filtrosTemporales: ADMITEN_PERIODO.has(herramienta),
+    fechas: periodo ?? (mismaArea ? anterior.fechas : undefined),
+    entidad: entidad ?? (mismaArea ? anterior.entidad : undefined),
+  };
 }
 
 export function limpiarBorrador(conversacion) {

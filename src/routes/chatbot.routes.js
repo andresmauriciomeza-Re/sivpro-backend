@@ -47,6 +47,7 @@ const permisoChatbot = requierePermiso({
   modulo: 'Ventas',
   nombre: 'Ventas',
   privilegio: 'Ver',
+  guardarPermisos: true,
   mensaje:
     'No tienes permiso para utilizar el asistente.',
 });
