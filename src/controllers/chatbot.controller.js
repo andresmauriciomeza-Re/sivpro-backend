@@ -5,6 +5,7 @@ import { ejecutarConCupoChatbot, procesarConsultaChatbot } from '../services/cha
 import { prepararPropuesta, cancelarPropuesta } from '../services/chatbotPropuestas.service.js';
 import { emitirCambio } from '../services/eventos.service.js';
 import { buscarConfirmacion, confirmarPropuesta, propuestaRegistrada } from '../services/chatbotConfirmaciones.service.js';
+import { reportesChatbot } from '../services/chatbotReportes.service.js';
 import { MAX_PREGUNTA } from '../validators/chatbot.validator.js';
 
 export function limitarTiempoChatbot(req, res, next) {
@@ -61,10 +62,27 @@ export async function consultarChatbotController(req, res, next) {
       return;
     }
     if (conversacion?.controller.signal.aborted) throw new AppError('La conversación está cerrada.', 410);
+    if (resultado.data?.reporte) res.set('Cache-Control', 'no-store');
     return res.status(200).json(conversacion ? { ...resultado, conversationId: conversacion.id } : resultado);
   } catch (error) {
     if (conversationId === null && conversacion && !conversacion.controller.signal.aborted) cerrarConversacion(req, conversacion.id);
     if (!signal.aborted && !res.destroyed) next(error);
+  }
+}
+
+export function descargarReporteChatbotController(req, res, next) {
+  if (req.signalChatbot.aborted || res.destroyed) return;
+  try {
+    const { archivo, resumen } = reportesChatbot.descargar(req.params.id, req.usuario, req.permisosVigentes);
+    res.set({
+      'Cache-Control': 'private, no-store',
+      'Content-Type': resumen.mime,
+      'Content-Length': String(resumen.tamanoBytes),
+      'Content-Disposition': 'attachment; filename="' + resumen.nombre + '"',
+    });
+    res.status(200).end(archivo);
+  } catch (error) {
+    next(error);
   }
 }
 

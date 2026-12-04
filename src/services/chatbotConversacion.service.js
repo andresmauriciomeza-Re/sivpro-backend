@@ -14,6 +14,9 @@ function eliminar(conversacion) {
   clearTimeout(conversacion.temporizador);
   conversacion.referencia = null;
   conversacion.seleccionLectura = null;
+  conversacion.resultadoReporte = null;
+  conversacion.guia = null;
+  conversacion.reportePendiente = null;
   limpiarBorrador(conversacion);
   conversacion.controller.abort();
 }

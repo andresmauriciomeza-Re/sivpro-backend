@@ -354,7 +354,7 @@ const ordenes = {
     async ejecutar(q, a) {
       if (!a.id) throw new AppError('Indica el número de pedido.', 400);
       const filas = await q('SELECT id_orden_produccion AS id, estado, insumos_requeridos FROM tb_orden_produccion' +
-        ' WHERE id_venta=$1 ORDER BY id_orden_produccion DESC LIMIT 10', [a.id]);
+        ' WHERE id_venta=$1 ORDER BY id_orden_produccion DESC LIMIT $2', [a.id, a.limiteReporte ?? 10]);
       return datos('Producción vinculada al pedido #' + a.id, filas.map(({ id, estado, insumos_requeridos }) =>
         ({ id, estado, ...(a.verInsumos && { insumos: proyectarRequeridos(insumos_requeridos) }) })),
       (f) => '#' + f.id + ' · ' + f.estado + (f.insumos ? ' · ' +
@@ -402,7 +402,7 @@ const ordenes = {
         const filas = await q(
           'SELECT id_orden_produccion AS id, insumos_requeridos FROM tb_orden_produccion WHERE ' + filtrosFecha('fecha_solicitada') +
           ' AND ($3::int IS NULL OR id_orden_produccion=$3) AND ($5::text IS NULL OR estado=$5) ORDER BY fecha_solicitada DESC,id_orden_produccion DESC LIMIT $4',
-          [...fechas(a), a.id ?? null, Math.min(a.limite ?? 10, 10), a.estado ?? null]);
+          [...fechas(a), a.id ?? null, a.limiteReporte ?? Math.min(a.limite ?? 10, 10), a.estado ?? null]);
         return datos('Insumos requeridos guardados en las órdenes', filas.map(({ id, insumos_requeridos }) => ({
           id, insumos: proyectarRequeridos(insumos_requeridos),
         })), (f) => '#' + f.id + ' · ' + (f.insumos.map((i) => i.nombre + ': ' + i.cantidad + ' ' + i.unidad).join(', ') || 'Sin requerimientos registrados'));
@@ -697,9 +697,11 @@ export async function ejecutarConsultaAdministrativa(nombre, argumentos, usuario
   const tipoNombre = CONSULTAS_POR_PROVEEDOR.includes(nombre) ? 'proveedor' : TIPOS_NOMBRE[nombre] ?? 'insumo';
   for (const [campo, destino] of Object.entries({ nombre: 'entidadId', insumo: 'insumoId', cliente: 'clienteId', producto: 'productoId' })) {
     if (!argumentos[campo]) continue;
-    const entidad = opciones.seleccion?.campo === campo
-      ? { id: opciones.seleccion.id }
-      : await resolverEntidad(consultar, campo === 'nombre' ? tipoNombre : campo, argumentos[campo]);
+    const idConfirmado = opciones.entidades?.[campo] ??
+      (opciones.seleccion?.campo === campo ? opciones.seleccion.id : undefined);
+    const entidad = idConfirmado === undefined
+      ? await resolverEntidad(consultar, campo === 'nombre' ? tipoNombre : campo, argumentos[campo])
+      : { id: idConfirmado };
     if (entidad.respuesta) {
       if (opciones.conversacion && entidad.candidatas && !signal?.aborted) {
         opciones.conversacion.seleccionLectura = { herramienta: nombre, argumentos, campo, candidatas: entidad.candidatas };
@@ -707,7 +709,10 @@ export async function ejecutarConsultaAdministrativa(nombre, argumentos, usuario
       return entidad.respuesta;
     }
     filtros[destino] = entidad.id;
+    opciones.registrarEntidad?.(campo, entidad.id);
   }
+  if (opciones.limiteReporte && operacion.campos.limite) filtros.limite = opciones.limiteReporte;
+  if (opciones.limiteReporte) filtros.limiteReporte = opciones.limiteReporte;
   const resultado = await operacion.ejecutar(consultar, filtros);
   const sugerencias = SUGERENCIAS[nombre]?.filter((pregunta) => pregunta !== 'Productos más vendidos' ||
     tienePermisosLectura(permisos, [PRODUCTOS]));

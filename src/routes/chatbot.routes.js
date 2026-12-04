@@ -17,7 +17,7 @@ import {
 
 import {
   cancelarPropuestaChatbotController, cerrarChatbotController, consultarChatbotController, prepararPropuestaChatbotController,
-  confirmarPropuestaChatbotController, recuperarConfirmacionChatbotController,
+  confirmarPropuestaChatbotController, recuperarConfirmacionChatbotController, descargarReporteChatbotController,
 } from '../controllers/chatbot.controller.js';
 
 const router = Router();
@@ -60,6 +60,8 @@ router.post(
   validarConsultaChatbot,
   consultarChatbotController
 );
+
+router.get('/chatbot/reportes/:id', verificarToken, verificarAdministrador, permisoChatbot, descargarReporteChatbotController);
 
 const permisoPreparar = requierePermiso({
   modulo: 'Ventas', nombre: 'Ventas', privilegio: 'Crear',
