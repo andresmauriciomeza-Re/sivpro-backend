@@ -16,10 +16,11 @@ Backend de S.I.V.PRO construido con Node.js + Express. Expone endpoints de salud
 6. [Migración 020](#migración-020)
 7. [Estructura del proyecto](#estructura-del-proyecto)
 8. [Notas](#notas)
+9. [Despliegue en Render](#despliegue-en-render)
 
 ## Requisitos
 
-- Node.js >= 18
+- Node.js 24.23.0 LTS y npm 11.21.3 incluido en esa versión
 - PostgreSQL accesible
 - Cuenta de Cloudinary
 - Cuenta Gmail con contraseña de aplicación (para enviar los códigos de recuperación)
@@ -27,13 +28,12 @@ Backend de S.I.V.PRO construido con Node.js + Express. Expone endpoints de salud
 ## Instalación y ejecución
 
 ```bash
-npm install
-cp .env.example .env
+npm ci
 npm run dev   # desarrollo (node --watch)
 npm start     # producción
 ```
 
-Completa las variables en `.env` (solo nombres aquí; no se publican valores).
+Para ejecutar en local, crea un archivo `.env` con las variables de la sección siguiente.
 
 ## Variables de entorno
 
@@ -49,7 +49,7 @@ Completa las variables en `.env` (solo nombres aquí; no se publican valores).
 
 | Variable | Descripción |
 | --- | --- |
-| `DATABASE_URL` | Cadena de conexión de PostgreSQL |
+| `DATABASE_URL` | Cadena de conexión de PostgreSQL. En Neon, configura `sslmode=verify-full`. |
 
 ### Autenticación (JWT)
 
@@ -70,8 +70,17 @@ Completa las variables en `.env` (solo nombres aquí; no se publican valores).
 
 | Variable | Descripción |
 | --- | --- |
+| `MAIL_HOST` | Host SMTP. Por defecto, `smtp.gmail.com`. |
+| `MAIL_PORT` | Puerto SMTP. Por defecto, `465`. |
+| `MAIL_SECURE` | `true` para TLS implícito en 465. Para un proveedor que usa STARTTLS en 587, configura `false`. |
 | `MAIL_USER` | Usuario SMTP |
-| `MAIL_APP_PASSWORD` | Contraseña de aplicación SMTP |
+| `MAIL_PASS` | Contraseña SMTP. También se acepta `MAIL_APP_PASSWORD` como alias. |
+
+## Despliegue en Render
+
+1. En los ajustes del servicio, usa `npm ci` como *Build Command* y `npm run start` como *Start Command*. Render proporciona `PORT`. Si ya existe `NODE_VERSION` en el panel, ajusta su valor a `24.23.0` o retíralo para que Render use `.node-version`. [Versión de Node.js en Render](https://render.com/docs/node-version).
+2. En **Environment**, edita `DATABASE_URL` en el propio panel. Reemplaza únicamente el valor de `sslmode` por `verify-full` y conserva el host y los demás parámetros. Si falta ese parámetro, añade `?sslmode=verify-full` si la URL aún carece de parámetros o `&sslmode=verify-full` si ya los tiene. Verifica el arranque y la conexión con una lectura autenticada en un entorno de pruebas. [Conexión segura a Neon](https://neon.com/docs/connect/connect-securely).
+3. Para `ETIMEDOUT`, confirma el tipo de instancia y el puerto SMTP en el panel. Render Free bloquea 465 y 587. El puerto 25 está bloqueado en todos los planes. En una instancia de pago, verifica DNS, conexión TCP y TLS desde ese servicio antes de revisar credenciales. El log de arranque incluye `code`, `command` y `timeoutType` cuando Nodemailer los proporciona. `EDNS` apunta a DNS, `ETLS` a TLS, `EAUTH` a autenticación y `ETIMEDOUT` requiere revisar en qué fase se agotó el plazo. [SMTP en Render](https://render.com/articles/can-i-send-email-over-smtp-from-render) · [Códigos de Nodemailer](https://nodemailer.com/errors).
 
 ## Formato de errores
 

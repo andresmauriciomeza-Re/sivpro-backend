@@ -11,20 +11,20 @@
     "typecheck": "node --input-type=module -e \"import fs from 'node:fs'; import path from 'node:path'; import { execFileSync } from 'node:child_process'; const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(path.join(d, e.name)) : (e.name.endsWith('.js') ? [path.join(d, e.name)] : [])); const files = walk('src'); files.forEach((f) => execFileSync(process.execPath, ['--check', f], { stdio: 'inherit' })); console.log('Typecheck OK: ' + files.length + ' archivos revisados.');\""
   },
   "engines": {
-    "node": ">=18"
+    "node": "24.23.0"
   },
   "license": "ISC",
   "dependencies": {
     "bcryptjs": "^3.0.3",
     "cloudinary": "^2.11.0",
     "cors": "^2.8.6",
-    "dotenv": "^18.0.7",
+    "dotenv": "^18.0.10",
     "exceljs": "4.4.0",
     "express": "^5.3.0",
     "jsonwebtoken": "^9.0.3",
     "jspdf": "^4.2.1",
-    "multer": "^2.4.0",
-    "nodemailer": "^10.1.0",
+    "multer": "^2.5.0",
+    "nodemailer": "^10.6.3",
     "pg": "^8.23.1",
     "qrcode": "^1.5.4"
   },
@@ -32,5 +32,8 @@
     "exceljs": {
       "uuid": "11.1.1"
     }
+  },
+  "allowScripts": {
+    "core-js": false
   }
 }

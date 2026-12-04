@@ -357,8 +357,7 @@ export async function verificarCorreo() {
     await obtenerTransporte().verify();
     console.log('Correo SMTP listo');
   } catch (error) {
-    console.error(
-      `El correo SMTP no quedó listo: ${error?.code || error?.message || error}`
-    );
+    const { code = 'DESCONOCIDO', command, timeoutType } = error ?? {};
+    console.error(`El correo SMTP no quedó listo: ${code}`, { command, timeoutType });
   }
 }
