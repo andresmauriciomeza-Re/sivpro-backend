@@ -33,7 +33,38 @@ El acceso a cada herramienta exige JWT activo, rol Administrador y Ventas / Vent
 
 El consumo documentado corresponde al descuento original. Las filas históricas anteriores a la captura del JSON, los ajustes posteriores, las cancelaciones y las devoluciones de sobrantes requieren sus registros propios para calcular consumo neto. La comparación de existencias usa requerimientos guardados con ID de insumo, cantidades verificables y unidades iguales. El estado de pedidos y ventas usa los valores registrados por el negocio. El historial de precios por insumo se lee de líneas de compra recibidas. Los módulos técnicos de autenticación, recuperación, activación, archivos, salud y eventos no aportan información empresarial al catálogo. El asistente expone agregados de personal y configuración.
 
+
+## Excel y soporte funcional
+
+El Excel cubre las 35 herramientas de lectura vigentes de la tabla anterior. `chatbotReportes.service.js` define la proyección de columnas de cada herramienta. Los listados aplican los permisos de la lectura, `Descargar Excel` donde existe en el catálogo de roles y el permiso de Devoluciones cuando corresponde. Empleados se exporta por estado. Usuarios se exporta por rol y estado. Roles y permisos exportan las asignaciones publicadas. Las consultas agregadas conservan sus indicadores y comparaciones. El archivo excluye credenciales, correos, documentos y campos ajenos a las proyecciones de lectura.
+
+El libro usa ExcelJS 4.4.0, MIT, con `uuid` 11.1.1 y `tmp` 0.2.7 resueltos en el lockfile. Se usa el modelo documental en memoria, con cadenas tipadas como texto, sin fórmulas, macros, imágenes, entrada de archivos ni renderizado de rutas externas. Se conservan las fechas, cantidades, valores COP y unidades. La tabla principal tiene encabezado institucional, filtros y encabezado fijo cuando contiene filas. Las columnas de texto se acotan a 300 caracteres y las listas en una celda a 20 elementos. El total de filas exportadas, cuando se incluye, corresponde solo a esas filas. Los indicadores de consulta mantienen su alcance original.
+
+### Guía verificada en el frontend
+
+En el clon local `descarga_zip`, revisión `44942e3`, se contrastaron `AppRoutes.tsx`, `shared/utils/navigation.ts`, `App.tsx` y los componentes de cada módulo. Las fuentes de frontend y sus servicios se registran por entrada en `src/services/chatbotGuias.catalogo.js`.
+
+| Área | Navegación y alcance |
+| --- | --- |
+| Dashboard | Menú Dashboard. Acceso de lectura del Dashboard. |
+| Compras | Compra, Orden de Compra, Proveedores e Insumos. Pasos para anotar una factura, crear una orden, gestionar estado de proveedor y agregar insumo. Categoría es un filtro y un campo del formulario de Insumos. |
+| Producción | Empleados, Categoría Productos, Productos, Orden de Producción y Productos no conformes. Se explica la programación desde la orden, la ficha dentro de Productos y Costos de preparación dentro de la orden. |
+| Ventas | Clientes, Ventas y Devoluciones. Pedidos, verificación de pago y comprobantes se orientan desde Ventas. El registro inicial de una devolución parte de una venta Completado. |
+| Configuración | Roles y Usuarios. Los privilegios se gestionan en Roles y la asignación de cargos se orienta desde Empleados. Configuración es un grupo del menú. |
+
+El catálogo publica destinos de panel verificados. Pantallas antiguas sin entrada vigente en el menú, una facturación fiscal independiente, accesos por ID y otras variantes de procesos fuera de la matriz quedan fuera de las acciones verificadas de navegación.
+
+### Reglas empresariales
+
+`src/services/chatbotReglas.catalogo.js` versiona condiciones y operaciones de Usuarios, Roles, Proveedores, Insumos, Categorías de Productos, Productos, Fichas, Compra, Orden de Compra, Producción, Ventas, Devoluciones, Clientes, Empleados y Productos no conformes. Para cada regla conserva ID, condición, explicación, motivo técnico, motivo empresarial cuando está respaldado, fuente y alternativas sujetas a permisos. Los servicios, validadores, rutas y restricciones disponibles en migraciones respaldan el catálogo. Una regla general o un mensaje funcional no establece el estado de un registro específico.
+
+En `usuarios.service.js`, `eliminarUsuario` comprueba primero si es la propia cuenta. Si existe el objetivo, comprueba la coincidencia con `SUPER_ADMIN_ID` cuando está configurado y exige que la cuenta esté activa. Luego protege al último administrador activo, considerando rol directo o contratación vigente. Para las demás cuentas permitidas, las ventas o contrataciones asociadas cambian el resultado a desactivación con conservación del historial. El acceso a esta operación requiere `Configuración / Usuarios / Eliminar`. El catálogo nunca devuelve el valor configurado ni datos de una cuenta específica.
+
 ## Verificación local
+
+La ampliación se verificó con 283 pruebas aprobadas, sin omisiones, usando PostgreSQL 18 aislado para los dos fixtures de lectura y confirmación. Los 39 turnos HTTP de lectura registraron una mediana de 20 ms y un máximo de 255 ms. En la prueba de 250 filas con lectura simulada, interpretar y generar el libro tomó 182 ms. La selección de herramientas de Gemini se verificó con respuestas simuladas. La cobertura de interfaz se comprobó en el código del frontend de referencia.
+
+La auditoría de npm mantuvo cuatro entradas de dependencias previas, dos altas y dos moderadas, en body-parser, multer, nodemailer y qs. El override de uuid eliminó la alerta transitiva detectada al instalar ExcelJS. La generación usa exclusivamente el escritor documental de salida y datos escalares proyectados por el backend.
 
 La línea base del checkout ejecutó 260 pruebas, con 259 aprobadas y una integración omitida por falta de un clúster aislado activo. Las nuevas verificaciones trabajan con datos sintéticos en `127.0.0.1:55439`. La ejecución de Gemini real para lecturas usa `SIVPRO_CHATBOT_LECTURA_GEMINI_REAL=1` y el modelo configurado por el entorno. La suite de pruebas simuladas conserva las validaciones del contrato del proveedor.
 

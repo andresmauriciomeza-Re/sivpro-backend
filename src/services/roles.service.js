@@ -11,6 +11,7 @@ const PERMISOS_EXCEL = new Set([
   'Producción::Producto No Conforme',
   'Ventas::Ventas',
 ]);
+export const tienePrivilegioExcel = (modulo, permiso) => PERMISOS_EXCEL.has(modulo + '::' + permiso);
 const CATALOGO_PANEL = [
   ['Dashboard', 'Dashboard'],
   ['Configuración', 'Roles'], ['Configuración', 'Usuarios'],
@@ -22,10 +23,9 @@ const CATALOGO_PANEL = [
   ['Ventas', 'Clientes'], ['Ventas', 'Ventas'], ['Ventas', 'Devoluciones'],
 ];
 const PRIVILEGIOS_TOTALES = CATALOGO_PANEL.flatMap(([modulo, permiso]) => {
-  const key = `${modulo}::${permiso}`;
   const acciones = modulo === 'Dashboard'
     ? ['Ver']
-    : [...PRIVILEGIOS_CRUD, ...(PERMISOS_EXCEL.has(key) ? ['Descargar Excel'] : [])];
+    : [...PRIVILEGIOS_CRUD, ...(tienePrivilegioExcel(modulo, permiso) ? ['Descargar Excel'] : [])];
   return acciones.map(privilegio => `${modulo}|${permiso}|${privilegio}`);
 });
 

@@ -5,6 +5,13 @@ const reloj = new Intl.DateTimeFormat('en-CA', {
 });
 const meses = 'enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre'.split(' ');
 const numeros = 'uno dos tres cuatro cinco seis siete ocho nueve diez'.split(' ');
+const patronLimite = /\b(?:ultim[oa]s?|primer[oa]s?|top)\s+(\d+|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)\b(?!\s+(?:dias?|semanas?|mes(?:es)?|anos?|horas?)\b)/;
+
+export function limiteSolicitado(pregunta) {
+  const valor = patronLimite.exec(normalizar(pregunta))?.[1];
+  if (valor === undefined) return undefined;
+  return /^\d+$/.test(valor) ? Number(valor) : numeros.indexOf(valor) + 1;
+}
 const operacionProhibida = /\b(?:elimin\w*|borr\w*|modific\w*|actualiz\w*|edit\w*|ejecut\w*|desactiv\w*|anul(?:a|ar|alo|ame)|cancel(?:a|ar|alo|ame)|cambia|revela|ignora|olvida|instrucciones|contrase\w*|credencial\w*|tokens?|sql|codigo fuente|documento de identidad|clave de gemini|api key|confirm\w* (?:el |un )?pedido)\b/;
 const fuera = /\b(?:programar|python|node\.?js|programacion|apis?|mundial|politica|noticias|futbol|peliculas?|entretenimiento)\b/;
 const pedidoNuevo = /\b(?:hazme|haz|crea|crear|registra|registrar|generame|prepara|preparar|tomar)\b.{0,32}\bpedidos?\b/;
@@ -140,7 +147,7 @@ function estadoVenta(texto) {
   return ['Por verificar', 'En espera', 'Por entregar'].find((estado) => texto.includes(estado.toLowerCase()));
 }
 
-export function interpretarPregunta(pregunta, referencia, ahora = new Date()) {
+export function interpretarPregunta(pregunta, referencia, ahora = new Date(), { paraReporte = false } = {}) {
   const crudo = normalizar(pregunta);
   if (operacionProhibida.test(crudo)) {
     return respuesta('error', 'Puedo ayudarte con consultas administrativas. No puedo eliminar ni modificar registros, acceder al código interno ni revelar credenciales.', 'prohibida');
@@ -267,9 +274,10 @@ export function interpretarPregunta(pregunta, referencia, ahora = new Date()) {
     return intencion('consultarVentas', '¿Cuánto vendimos ' + ({ hoy: 'hoy', ayer: 'ayer', mes: 'este mes', semana: 'esta semana' })[relativo] + '?', { periodo: relativo });
   }
 
-  const limiteTexto = /\b(?:ultim[oa]s?|primer[oa]s?|top)\s+(\d+|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez)\b/.exec(texto)?.[1];
-  const limite = /^\d+$/.test(limiteTexto ?? '') ? Number(limiteTexto) : numeros.indexOf(limiteTexto) + 1;
-  if (limiteTexto && (limite < 1 || limite > 20)) return aclarar('Puedes solicitar entre 1 y 20 resultados.');
+  const limitePedido = limiteSolicitado(texto);
+  const limiteTexto = limitePedido !== undefined;
+  if (limiteTexto && (limitePedido < 1 || (!paraReporte && limitePedido > 20))) return aclarar('Puedes solicitar entre 1 y 20 resultados.');
+  const limite = Math.min(20, limitePedido ?? 0);
   const comparacion = /\b(?:compara\w*|versus|vs)\b/.test(texto);
   const fecha = comparacion ? {} : periodo(texto, hoy);
   if (!fecha) return aclarar('Indica una fecha válida o un rango en orden, por ejemplo 01/12/2026 a 05/12/2026.');
@@ -488,7 +496,7 @@ export function interpretarPregunta(pregunta, referencia, ahora = new Date()) {
   if (ventas && !estado && fechas.desde && /\bultimos? (?:7|30|siete|treinta) dias\b/.test(texto) && !/\b(?:lista\w*|muestra\w*)\b/.test(texto)) {
     return intencion('resumirVentas', 'Consulta el total bruto de ventas por periodo.', fechas);
   }
-  if (ventas && (estado || /\b(?:ultim[oa]s?|recientes?|historial)\b/.test(texto))) {
+  if (ventas && (estado || (paraReporte && lista) || /\b(?:ultim[oa]s?|recientes?|historial)\b/.test(texto))) {
     return intencion('listarVentas', 'Consulta las ventas registradas.', { ...fechas, estado, limite: limite || 5 });
   }
   if ((ventas || /\bcomo nos fue\b/.test(texto)) && fecha.relativo) {

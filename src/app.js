@@ -53,6 +53,7 @@ app.use(
 app.post(['/api/chatbot/consulta', '/api/chatbot/pedidos/propuestas'], limitarTiempoChatbot);
 app.all('/api/chatbot/conversaciones/:conversationId/propuestas/:id/confirmacion', limitarTiempoChatbot);
 app.delete('/api/chatbot/conversaciones/:conversationId/propuestas/:id', limitarTiempoChatbot);
+app.get('/api/chatbot/reportes/:id', limitarTiempoChatbot);
 app.use(express.json());
 
 // Avisos en tiempo real: primer segmento de la ruta -> recurso anunciado. Lo que
