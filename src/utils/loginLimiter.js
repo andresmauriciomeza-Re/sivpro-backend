@@ -53,6 +53,39 @@ export function reiniciarIntentos(clave) {
   intentos.delete(clave);
 }
 
+function crearLimiteGoogle(maximo, obtenerClave) {
+  const entradas = new Map();
+  let proximaLimpieza = 0;
+  return (req, res, next) => {
+    const ahora = Date.now();
+    if (ahora >= proximaLimpieza) {
+      for (const [clave, entrada] of entradas) {
+        if (entrada.vence <= ahora) entradas.delete(clave);
+      }
+      proximaLimpieza = ahora + 60_000;
+    }
+
+    const clave = obtenerClave(req);
+    let entrada = entradas.get(clave);
+    if ((!entrada && entradas.size >= 10_000) ||
+        (entrada?.vence > ahora && entrada.total >= maximo)) {
+      return next(new AppError(
+        'Demasiados intentos. Intenta de nuevo más tarde.', 429, 'DEMASIADOS_INTENTOS'
+      ));
+    }
+    if (!entrada || entrada.vence <= ahora) {
+      entrada = { total: 0, vence: ahora + VENTANA_MS };
+      entradas.set(clave, entrada);
+    }
+    entrada.total += 1;
+    next();
+  };
+}
+
+export const limitarIngresoGoogle = crearLimiteGoogle(30, req => req.ip);
+export const limitarCambiosGoogle = crearLimiteGoogle(20, req => req.ip);
+export const limitarConfirmacionGoogle = crearLimiteGoogle(8, req => String(req.usuario.id));
+
 // ── Actualización de perfil (PUT /auth/perfil) ─────────────────────────
 // Mismo estilo que las demás rutas de auth: cuenta cada intento (no solo los
 // fallos, porque aquí no hay contraseña que adivinar) y bloquea con 429.

@@ -1,9 +1,16 @@
 import {
   actualizarPerfilUsuario,
+  comprobarEsquemaGoogle,
+  desvincularGoogle,
   login,
+  loginGoogle,
   obtenerUsuarioPorId,
   registrarCliente,
+  vincularGoogle,
 } from '../services/auth.service.js';
+import { googleSignInHabilitado, verificarIdentidadGoogle } from '../config/firebase.js';
+import AppError from '../errors/AppError.js';
+import { verificarToken } from '../middlewares/auth.js';
 import {
   enviarCorreoBienvenida,
   enviarCorreoVerificacion,
@@ -31,6 +38,46 @@ export async function iniciarSesion(req, res, next) {
     }
     next(error);
   }
+}
+
+export function exigirGoogleHabilitado(req, res, next) {
+  res.set('Cache-Control', 'no-store');
+  if (!googleSignInHabilitado()) {
+    return next(new AppError('Google Sign-In está deshabilitado.', 503, 'GOOGLE_SIGN_IN_DESHABILITADO'));
+  }
+  next();
+}
+
+export function verificarSesionParaGoogle(req, res, next) {
+  return verificarToken(req, res, error => {
+    if (error && !(error instanceof AppError)) {
+      return next(new AppError('No se pudo completar la autenticación.', 503, 'AUTENTICACION_NO_DISPONIBLE'));
+    }
+    next(error);
+  });
+}
+
+export async function iniciarSesionGoogle(req, res) {
+  await comprobarEsquemaGoogle();
+  const identidad = await verificarIdentidadGoogle(req.firebaseIdToken);
+  res.status(200).json(await loginGoogle(identidad));
+}
+
+export async function vincularCuentaGoogle(req, res) {
+  if (req.sesion.origen !== 'contrasena') {
+    throw new AppError('Inicia sesión con tu contraseña para vincular Google.', 403, 'SESION_TRADICIONAL_REQUERIDA');
+  }
+  await comprobarEsquemaGoogle();
+  const { contrasena, firebaseIdToken } = req.body;
+  const identidad = await verificarIdentidadGoogle(firebaseIdToken, { reciente: true });
+  await vincularGoogle(req.usuario.id, req.sesion.version, contrasena, identidad);
+  res.status(204).end();
+}
+
+export async function desvincularCuentaGoogle(req, res) {
+  await comprobarEsquemaGoogle();
+  await desvincularGoogle(req.usuario.id, req.sesion.version, req.body.contrasena);
+  res.status(204).end();
 }
 
 export async function obtenerPerfil(req, res, next) {

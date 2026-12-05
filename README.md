@@ -213,6 +213,11 @@ backend actualizado.
 | POST | `/api/auth/register` | no | Registro de cliente; responde `201` con el usuario |
 | POST | `/api/auth/login` | no | `200 { "token": "...", "usuario": { ... } }` |
 | GET | `/api/auth/me` | Bearer | Perfil del usuario autenticado |
+| POST | `/api/auth/google` | Firebase ID token | `200 { "token": "...", "usuario": { ... } }` |
+| POST | `/api/auth/google/vincular` | JWT de SIVPRO tradicional | `204` con contraseña actual e ID token de Firebase reciente |
+| POST | `/api/auth/google/desvincular` | JWT de SIVPRO | `204` con contraseña actual. Invalida los JWT anteriores |
+
+El objeto `usuario` de ambos inicios de sesión y el perfil de `/api/auth/me` incluyen `googleVinculado` cuando es conocido. `true` indica que ambos identificadores están vinculados y `false` que ambos son nulos. Si falta alguna columna o la fila tiene un vínculo parcial, se omite el campo. La disponibilidad de Google Sign-In se controla por separado con `GOOGLE_SIGN_IN_ENABLED`. Las rutas de vinculación y desvinculación conservan sus respuestas `204` sin cuerpo. Si el esquema requerido no está listo, las rutas de Google habilitadas devuelven `503 AUTENTICACION_NO_DISPONIBLE`.
 
 ### Recuperación de contraseña
 

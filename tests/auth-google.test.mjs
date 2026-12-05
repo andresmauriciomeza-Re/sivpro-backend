@@ -1,0 +1,498 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { test } from 'node:test';
+import bcrypt from 'bcryptjs';
+import { Auth } from 'firebase-admin/auth';
+import jwt from 'jsonwebtoken';
+import app from '../src/app.js';
+import { pool } from '../src/config/db.js';
+
+const proyecto = 'sivpro-77efe';
+const claveLocal = 'ClaveLocalDePrueba1';
+const secretoPruebas = 'firma-local-solo-pruebas-google';
+const roles = new Map([[1, 'Administrador'], [2, 'Empleado'], [3, 'Cliente'], [4, 'Cocina']]);
+const permiso = { modulo: 'Producción', permiso: 'Orden de Producción', privilegio: 'Ver' };
+const permisoAdmin = { modulo: 'Configuración', permiso: 'Roles', privilegio: 'Ver' };
+
+test('Google Sign-In por HTTP con Firebase y PostgreSQL simulados', async t => {
+  const variables = {
+    JWT_SECRET: secretoPruebas, JWT_EXPIRES_IN: '8h', SUPER_ADMIN_ID: '99999999',
+    FIREBASE_PROJECT_ID: proyecto, GOOGLE_APPLICATION_CREDENTIALS: undefined,
+    GOOGLE_SIGN_IN_ENABLED: 'true', FIREBASE_AUTH_EMULATOR_HOST: undefined,
+  };
+  for (const [clave, valor] of Object.entries(variables)) {
+    const original = process.env[clave];
+    t.after(() => {
+      if (original === undefined) delete process.env[clave];
+      else process.env[clave] = original;
+    });
+    if (valor === undefined) delete process.env[clave];
+    else process.env[clave] = valor;
+  }
+
+  const usuarios = new Map();
+  const tokens = new Map();
+  const bloqueos = new Map();
+  const hash = await bcrypt.hash(claveLocal, 4);
+  let secuencia = 0;
+  let ip = 0;
+  let escrituras = 0;
+  let esquemaGooglePreparado = true;
+  let fallarLectura = false;
+  let fallarTransaccion = false;
+  let antesDelBloqueo;
+
+  function usuario(idRol = 3, datos = {}) {
+    const id = String(10000000 + ++secuencia);
+    const cuenta = {
+      id_usuario: id, tipo_documento: 'CC', nombre: 'Persona de Prueba',
+      correo: 'prueba' + id + '@example.test', telefono: '3000000000',
+      contrasena: hash, id_rol: idRol, rol: roles.get(idRol), estado: true,
+      rol_estado: true, token_activacion: null, token_version: 0,
+      firebase_uid: null, google_subject: null, ficha: idRol === 2, vigente: true,
+      ...datos,
+    };
+    usuarios.set(cuenta.id_usuario, cuenta);
+    return cuenta;
+  }
+
+  function tokenGoogle(cuenta, opciones = {}) {
+    const { uid = cuenta.firebase_uid ?? 'firebase-' + cuenta.id_usuario,
+      subject = cuenta.google_subject ?? 'google-' + cuenta.id_usuario, ...datos } = opciones;
+    const token = 'ejemplo.' + ++secuencia + '.firma';
+    tokens.set(token, {
+      iss: 'https://securetoken.google.com/' + proyecto, aud: proyecto, uid, sub: uid,
+      email: cuenta.correo.toLowerCase(), email_verified: true,
+      auth_time: Math.floor(Date.now() / 1000),
+      firebase: { sign_in_provider: 'google.com', identities: { 'google.com': [subject] } },
+      ...datos,
+    });
+    return token;
+  }
+
+  function vinculoExistente(cuenta) {
+    cuenta.firebase_uid = 'firebase-' + cuenta.id_usuario;
+    cuenta.google_subject = 'google-' + cuenta.id_usuario;
+    return tokenGoogle(cuenta);
+  }
+
+  const sdk = t.mock.method(Auth.prototype, 'verifyIdToken', async (token, revocacion) => {
+    assert.equal(revocacion, true);
+    const datos = tokens.get(token);
+    if (datos instanceof Error) throw datos;
+    if (!datos) throw Object.assign(new Error('Detalle interno'), { code: 'auth/argument-error' });
+    return datos;
+  });
+
+  function ejecutar(sql, args = []) {
+    const consulta = sql.replace(/\s+/g, ' ').trim();
+    if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(consulta)) return { rows: [] };
+    const [primero, segundo, tercero] = args;
+    const cuenta = usuarios.get(primero);
+    const fila = datos => ({ rows: datos ? [{ ...datos }] : [] });
+    const filaPerfil = datos => {
+      if (!datos) return fila(null);
+      const ambosPresentes = datos.firebase_uid !== null && datos.google_subject !== null;
+      const ambosNulos = datos.firebase_uid === null && datos.google_subject === null;
+      return fila({ ...datos, google_vinculado: esquemaGooglePreparado && (ambosPresentes || ambosNulos)
+        ? ambosPresentes : null });
+    };
+    if (consulta.includes('AS esquema_google_preparado')) {
+      return fila({ esquema_google_preparado: esquemaGooglePreparado });
+    }
+    if (consulta.includes("AS tiene_ficha")) {
+      const trabajador = usuarios.get(segundo);
+      return fila({ id_rol: primero, nombre: roles.get(primero), es_empleado: primero === 2,
+        tiene_ficha: trabajador.ficha, activo: trabajador.vigente });
+    }
+    if (consulta.includes("LOWER(TRIM(nombre)) = 'cliente'")) {
+      return fila({ id_rol: 3, nombre: 'Cliente' });
+    }
+    if (consulta.includes('SELECT id_rol, nombre FROM tb_roles')) {
+      return fila({ id_rol: primero, nombre: roles.get(primero) });
+    }
+    if (consulta.includes('SELECT DISTINCT r.id_rol, r.nombre')) {
+      return fila(cuenta.ficha && cuenta.vigente ? { id_rol: 4, nombre: 'Cocina' } : null);
+    }
+    if (consulta.includes('SELECT p.modulo, p.nombre AS permiso')) {
+      const datos = consulta.includes('FROM tb_empleado e')
+        ? (cuenta.ficha && cuenta.vigente ? permiso : null)
+        : ({ 1: permisoAdmin, 4: permiso }[primero]);
+      return fila(datos);
+    }
+    if (consulta.startsWith('UPDATE tb_usuarios SET firebase_uid')) {
+      escrituras += 1;
+      if (consulta.includes('token_version = token_version + 1')) {
+        Object.assign(cuenta, { firebase_uid: null, google_subject: null,
+          token_version: cuenta.token_version + 1 });
+      } else {
+        for (const otra of usuarios.values()) {
+          if (otra.id_usuario === tercero) continue;
+          const campo = otra.firebase_uid === primero ? 'firebase_uid'
+            : otra.google_subject === segundo ? 'google_subject' : null;
+          if (campo) {
+            throw Object.assign(new Error('Detalle de la restricción'), {
+              code: '23505', constraint: 'tb_usuarios_' + campo + '_key',
+            });
+          }
+        }
+        Object.assign(usuarios.get(tercero), { firebase_uid: primero, google_subject: segundo });
+      }
+      return { rows: [], rowCount: 1 };
+    }
+    if (consulta.includes('WHERE u.firebase_uid = $1 AND u.google_subject = $2')) {
+      return filaPerfil([...usuarios.values()].find(u => u.firebase_uid === primero && u.google_subject === segundo));
+    }
+    if (consulta.includes('WHERE LOWER(u.correo) = LOWER($1)')) {
+      return filaPerfil([...usuarios.values()].find(u => u.correo.toLowerCase() === primero.toLowerCase()));
+    }
+    if (consulta.includes('WHERE u.id_usuario = $1')) {
+      return consulta.includes('AS google_vinculado') ? filaPerfil(cuenta) : fila(cuenta);
+    }
+    throw new Error('Consulta no prevista por la prueba');
+  }
+
+  const lecturas = t.mock.method(pool, 'query', async (sql, args) => {
+    if (fallarLectura) throw new Error('Detalle privado de PostgreSQL');
+    return ejecutar(sql, args);
+  });
+  t.mock.method(pool, 'connect', async () => {
+    if (fallarTransaccion) throw new Error('Detalle privado de PostgreSQL');
+    let desbloquear;
+    return {
+      async query(sql, args) {
+        if (sql.includes('FOR UPDATE OF u')) {
+          const [id] = args;
+          const anterior = bloqueos.get(id);
+          bloqueos.set(id, new Promise(resolve => { desbloquear = resolve; }));
+          await anterior;
+          antesDelBloqueo?.(usuarios.get(id));
+        }
+        return ejecutar(sql, args);
+      },
+      release() { desbloquear?.(); },
+    };
+  });
+
+  const trustProxy = app.get('trust proxy');
+  app.set('trust proxy', 1);
+  t.after(() => app.set('trust proxy', trustProxy));
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = 'http://127.0.0.1:' + server.address().port + '/api';
+
+  function clienteHttp() {
+    const direccion = '198.51.100.' + ++ip;
+    return async (ruta, { token, body, method = 'POST' } = {}) => {
+      const headers = { 'X-Forwarded-For': direccion };
+      if (token) headers.Authorization = 'Bearer ' + token;
+      if (body !== undefined) headers['Content-Type'] = 'application/json';
+      const res = await fetch(base + ruta, { headers, method,
+        body: body === undefined ? undefined : JSON.stringify(body) });
+      return { status: res.status, body: res.status === 204 ? null : await res.json(),
+        cache: res.headers.get('cache-control') };
+    };
+  }
+
+  async function login(http, cuenta) {
+    const res = await http('/auth/login', { body: { correo: cuenta.correo, contrasena: claveLocal } });
+    assert.equal(res.status, 200);
+    return res.body;
+  }
+
+  function vincular(http, token, firebaseIdToken, contrasena = claveLocal) {
+    return http('/auth/google/vincular', { token, body: { contrasena, firebaseIdToken } });
+  }
+
+  function verificarError(resultado, status, code) {
+    assert.equal(resultado.status, status);
+    assert.equal(resultado.body.error.statusCode, status);
+    assert.equal(resultado.body.error.code, code);
+    assert.equal(typeof resultado.body.error.message, 'string');
+  }
+
+  await t.test('deshabilitado por defecto sin llamar Firebase o PostgreSQL y conserva login y perfil', async () => {
+    const http = clienteHttp();
+    const cuenta = usuario();
+    delete process.env.GOOGLE_SIGN_IN_ENABLED;
+    try {
+      const dbAntes = lecturas.mock.callCount();
+      const sdkAntes = sdk.mock.callCount();
+      for (const ruta of ['/auth/google', '/auth/google/vincular', '/auth/google/desvincular']) {
+        verificarError(await http(ruta), 503, 'GOOGLE_SIGN_IN_DESHABILITADO');
+      }
+      assert.equal(lecturas.mock.callCount(), dbAntes);
+      assert.equal(sdk.mock.callCount(), sdkAntes);
+      const sesion = await login(http, cuenta);
+      const perfil = await http('/auth/me', { method: 'GET', token: sesion.token });
+      assert.equal(perfil.status, 200);
+      assert.equal(sesion.usuario.googleVinculado, false);
+      assert.deepEqual(perfil.body, sesion.usuario);
+      vinculoExistente(cuenta);
+      assert.equal((await login(http, cuenta)).usuario.googleVinculado, true);
+      assert.equal((await http('/auth/me', { method: 'GET', token: sesion.token })).body.googleVinculado, true);
+    } finally {
+      process.env.GOOGLE_SIGN_IN_ENABLED = 'true';
+    }
+  });
+
+  await t.test('sin migración omite el estado y responde 503 controlado para Google habilitado', async () => {
+    const http = clienteHttp();
+    const cuenta = usuario();
+    esquemaGooglePreparado = false;
+    delete process.env.GOOGLE_SIGN_IN_ENABLED;
+    try {
+      const { token, usuario: perfilLogin } = await login(http, cuenta);
+      const perfil = await http('/auth/me', { method: 'GET', token });
+      assert.equal(perfil.status, 200);
+      assert.equal(Object.hasOwn(perfilLogin, 'googleVinculado'), false);
+      assert.deepEqual(perfil.body, perfilLogin);
+
+      process.env.GOOGLE_SIGN_IN_ENABLED = 'true';
+      const firebase = tokenGoogle(cuenta);
+      const verificaciones = sdk.mock.callCount();
+      verificarError(await http('/auth/google', { token: firebase }), 503, 'AUTENTICACION_NO_DISPONIBLE');
+      verificarError(await vincular(http, token, firebase), 503, 'AUTENTICACION_NO_DISPONIBLE');
+      verificarError(await http('/auth/google/desvincular', {
+        token, body: { contrasena: claveLocal },
+      }), 503, 'AUTENTICACION_NO_DISPONIBLE');
+      assert.equal(sdk.mock.callCount(), verificaciones);
+      assert.equal((await http('/auth/me', { method: 'GET', token })).status, 200);
+    } finally {
+      process.env.GOOGLE_SIGN_IN_ENABLED = 'true';
+      esquemaGooglePreparado = true;
+    }
+  });
+
+  for (const idRol of [1, 2, 3]) {
+    await t.test('vincula e inicia sesión como ' + roles.get(idRol) + ' con permisos locales', async () => {
+      const http = clienteHttp();
+      const cuenta = usuario(idRol, idRol === 1 ? { id_usuario: '99999999' } : {});
+      const firebase = tokenGoogle(cuenta, { rol: 'Administrador', esSuperAdmin: true });
+      const tradicional = await login(http, cuenta);
+      assert.equal(tradicional.usuario.googleVinculado, false);
+      assert.equal(jwt.verify(tradicional.token, secretoPruebas).origen, 'contrasena');
+      const vinculo = await vincular(http, tradicional.token, firebase);
+      assert.deepEqual(vinculo, { status: 204, body: null, cache: 'no-store' });
+      assert.equal(cuenta.firebase_uid, tokens.get(firebase).uid);
+      assert.equal(cuenta.google_subject, tokens.get(firebase).firebase.identities['google.com'][0]);
+      const perfilTrasVincular = await http('/auth/me', { method: 'GET', token: tradicional.token });
+      assert.equal(perfilTrasVincular.status, 200);
+      assert.equal(perfilTrasVincular.body.googleVinculado, true);
+      // El correo puede cambiar después de vincular. La identidad queda fijada por los dos IDs.
+      cuenta.correo = 'nuevo' + cuenta.id_usuario + '@example.test';
+      const google = await http('/auth/google', { token: firebase });
+      assert.equal(google.status, 200);
+      assert.equal(google.cache, 'no-store');
+      assert.deepEqual(google.body.usuario, { ...tradicional.usuario, correo: cuenta.correo, googleVinculado: true });
+      for (const perfil of [tradicional.usuario, perfilTrasVincular.body, google.body.usuario]) {
+        for (const campo of ['firebase_uid', 'google_subject', 'contrasena', 'firebaseIdToken', 'google_vinculado']) {
+          assert.equal(Object.hasOwn(perfil, campo), false);
+        }
+      }
+      const claims = jwt.verify(google.body.token, secretoPruebas);
+      assert.equal(claims.origen, 'google');
+      assert.equal(claims.sub, cuenta.id_usuario);
+      assert.equal(claims.rol, roles.get(idRol));
+      assert.equal(google.body.usuario.esSuperAdmin, idRol === 1);
+      if (idRol === 2) assert.deepEqual(google.body.usuario.roles.map(rol => rol.nombre), ['Empleado', 'Cocina']);
+      if (idRol === 3) assert.equal((await http('/roles', { method: 'GET', token: google.body.token })).status, 403);
+      const perfil = await http('/auth/me', { method: 'GET', token: google.body.token });
+      assert.deepEqual(perfil.body, google.body.usuario);
+      verificarError(await vincular(http, google.body.token, firebase), 403, 'SESION_TRADICIONAL_REQUERIDA');
+    });
+  }
+
+  await t.test('correo conocido sin vínculo, UID incorrecto y subject incorrecto se rechazan igual', async () => {
+    const http = clienteHttp();
+    const cuenta = usuario();
+    verificarError(await http('/auth/google', { token: tokenGoogle(cuenta) }), 403, 'ACCESO_GOOGLE_NO_HABILITADO');
+    vinculoExistente(cuenta);
+    for (const opcion of [{ uid: 'uid-distinto' }, { subject: 'subject-distinto' }]) {
+      verificarError(await http('/auth/google', { token: tokenGoogle(cuenta, opcion) }), 403, 'ACCESO_GOOGLE_NO_HABILITADO');
+    }
+  });
+
+  await t.test('verifica contraseña, correo, autenticación reciente y campos de vinculación', async () => {
+    const http = clienteHttp();
+    const cuenta = usuario();
+    const { token } = await login(http, cuenta);
+    const firebase = tokenGoogle(cuenta);
+    verificarError(await vincular(http, token, firebase, 'incorrecta'), 403, 'CONFIRMACION_LOCAL_RECHAZADA');
+    verificarError(await vincular(http, token, tokenGoogle(cuenta, { email: 'otro@example.test' })), 403, 'ACCESO_GOOGLE_NO_HABILITADO');
+    verificarError(await vincular(http, token, tokenGoogle(cuenta, { auth_time: 1 })), 403, 'GOOGLE_AUTENTICACION_REQUERIDA');
+    verificarError(await http('/auth/google/vincular', {
+      token, body: { contrasena: claveLocal, firebaseIdToken: firebase, id_rol: 1 },
+    }), 400, 'CONFIRMACION_GOOGLE_INVALIDA');
+    assert.equal(cuenta.firebase_uid, null);
+  });
+
+  await t.test('duplicados idempotentes y conflictos concurrentes por UID o subject', async () => {
+    const http = clienteHttp();
+    const cuenta = usuario();
+    const { token } = await login(http, cuenta);
+    const firebase = tokenGoogle(cuenta);
+    const antes = escrituras;
+    const repetidas = await Promise.all([vincular(http, token, firebase), vincular(http, token, firebase)]);
+    assert.deepEqual(repetidas.map(r => r.status), [204, 204]);
+    assert.equal(escrituras - antes, 1);
+    verificarError(await vincular(http, token, tokenGoogle(cuenta, { uid: 'otro', subject: 'otro' })), 409, 'GOOGLE_VINCULO_EN_CONFLICTO');
+
+    for (const campo of ['uid', 'subject']) {
+      const uno = usuario();
+      const dos = usuario();
+      const [a, b] = await Promise.all([login(http, uno), login(http, dos)]);
+      const identidad = { [campo]: 'compartida-' + campo };
+      const respuestas = await Promise.all([
+        vincular(http, a.token, tokenGoogle(uno, identidad)),
+        vincular(http, b.token, tokenGoogle(dos, identidad)),
+      ]);
+      assert.deepEqual(respuestas.map(r => r.status).sort(), [204, 409]);
+      verificarError(respuestas.find(r => r.status === 409), 409, 'GOOGLE_VINCULO_EN_CONFLICTO');
+      assert.equal([uno, dos].filter(u => u.firebase_uid !== null && u.google_subject !== null).length, 1);
+    }
+  });
+
+  await t.test('el bloqueo revalida versión y elegibilidad antes de escribir', async () => {
+    const http = clienteHttp();
+    const cuenta = usuario();
+    const { token } = await login(http, cuenta);
+    antesDelBloqueo = fila => { fila.token_version += 1; };
+    try {
+      verificarError(await vincular(http, token, tokenGoogle(cuenta)), 403, 'CONFIRMACION_LOCAL_RECHAZADA');
+      assert.equal(cuenta.firebase_uid, null);
+    } finally {
+      antesDelBloqueo = undefined;
+    }
+  });
+
+  await t.test('usuario inactivo, rol deshabilitado y activación pendiente; empleado vencido entra como Cliente', async () => {
+    const http = clienteHttp();
+    for (const datos of [{ estado: false }, { rol_estado: false }, { token_activacion: 'pendiente' }, { contrasena: null }]) {
+      const cuenta = usuario(3, datos);
+      verificarError(await http('/auth/google', { token: vinculoExistente(cuenta) }), 403, 'ACCESO_GOOGLE_NO_HABILITADO');
+    }
+    const empleado = usuario(2, { vigente: false });
+    const resultado = await http('/auth/google', { token: vinculoExistente(empleado) });
+    assert.equal(resultado.status, 200);
+    assert.equal(resultado.body.usuario.rol, 'Cliente');
+    assert.deepEqual(resultado.body.usuario.roles.map(rol => rol.nombre), ['Cliente']);
+    assert.deepEqual(resultado.body.usuario.permisos, []);
+  });
+
+  await t.test('desvincula con contraseña y revoca JWT de Google y de contraseña', async () => {
+    const http = clienteHttp();
+    const cuenta = usuario();
+    const firebase = vinculoExistente(cuenta);
+    const tradicional = await login(http, cuenta);
+    const google = await http('/auth/google', { token: firebase });
+    assert.equal(google.status, 200);
+
+    verificarError(await http('/auth/google/desvincular', {
+      token: google.body.token, body: { contrasena: 'incorrecta' },
+    }), 403, 'CONFIRMACION_LOCAL_RECHAZADA');
+    assert.equal(cuenta.token_version, 0);
+    const resultado = await http('/auth/google/desvincular', {
+      token: google.body.token, body: { contrasena: claveLocal },
+    });
+    assert.equal(resultado.status, 204);
+    assert.deepEqual([cuenta.firebase_uid, cuenta.google_subject, cuenta.token_version], [null, null, 1]);
+    for (const token of [tradicional.token, google.body.token]) {
+      verificarError(await http('/auth/me', { method: 'GET', token }), 401, 'SESION_INVALIDADA');
+    }
+    verificarError(await http('/auth/google', { token: firebase }), 403, 'ACCESO_GOOGLE_NO_HABILITADO');
+    const nueva = await login(http, cuenta);
+    assert.equal(jwt.verify(nueva.token, secretoPruebas).tv, 1);
+    assert.equal(nueva.usuario.googleVinculado, false);
+    assert.equal((await http('/auth/me', { method: 'GET', token: nueva.token })).body.googleVinculado, false);
+  });
+
+  await t.test('valida tokens, emisor, correo verificado y proveedor', async () => {
+    const http = clienteHttp();
+    const cuenta = usuario();
+    for (const [code, respuesta] of [
+      ['auth/argument-error', 'GOOGLE_TOKEN_INVALIDO'],
+      ['auth/id-token-expired', 'GOOGLE_TOKEN_EXPIRADO'],
+      ['auth/id-token-revoked', 'GOOGLE_TOKEN_REVOCADO'],
+      ['auth/user-disabled', 'GOOGLE_TOKEN_REVOCADO'],
+    ]) {
+      const token = tokenGoogle(cuenta);
+      tokens.set(token, Object.assign(new Error('Detalle sensible simulado'), { code }));
+      const res = await http('/auth/google', { token });
+      verificarError(res, 401, respuesta);
+      assert.doesNotMatch(res.body.error.message, /Detalle sensible/);
+    }
+    verificarError(await http('/auth/google', { token: 'no-es-jwt' }), 401, 'GOOGLE_TOKEN_INVALIDO');
+    for (const datos of [{ aud: 'otro' }, { iss: 'https://securetoken.google.com/otro' }, { sub: 'otro' }]) {
+      verificarError(await http('/auth/google', { token: tokenGoogle(cuenta, datos) }), 401, 'GOOGLE_TOKEN_INVALIDO');
+    }
+    for (const datos of [
+      { email_verified: false },
+      { firebase: { sign_in_provider: 'password', identities: { 'google.com': ['1234'] } } },
+      { firebase: { sign_in_provider: 'google.com', identities: {} } },
+    ]) {
+      verificarError(await http('/auth/google', { token: tokenGoogle(cuenta, datos) }), 403, 'ACCESO_GOOGLE_NO_HABILITADO');
+    }
+  });
+
+  await t.test('Firebase y PostgreSQL fallan de forma cerrada sin exponer detalles', async () => {
+    const http = clienteHttp();
+    const cuenta = usuario();
+    const tradicional = await login(http, cuenta);
+    const firebase = vinculoExistente(cuenta);
+    const token = tokenGoogle(cuenta);
+    tokens.set(token, new Error('Detalle privado de Firebase'));
+    verificarError(await http('/auth/google', { token }), 503, 'FIREBASE_NO_DISPONIBLE');
+    tokens.set(token, Object.assign(new Error('Error fetching public keys for Google certs: fallo simulado'), {
+      code: 'auth/argument-error',
+    }));
+    verificarError(await http('/auth/google', { token }), 503, 'FIREBASE_NO_DISPONIBLE');
+    const intentosPrevios = sdk.mock.callCount();
+    process.env.FIREBASE_PROJECT_ID = 'proyecto-incorrecto';
+    try {
+      verificarError(await http('/auth/google', { token: firebase }), 503, 'FIREBASE_NO_DISPONIBLE');
+    } finally {
+      process.env.FIREBASE_PROJECT_ID = proyecto;
+    }
+    process.env.FIREBASE_AUTH_EMULATOR_HOST = '127.0.0.1:9099';
+    try {
+      verificarError(await http('/auth/google', { token: firebase }), 503, 'FIREBASE_NO_DISPONIBLE');
+    } finally {
+      delete process.env.FIREBASE_AUTH_EMULATOR_HOST;
+    }
+    assert.equal(sdk.mock.callCount(), intentosPrevios);
+
+    fallarLectura = true;
+    try {
+      verificarError(await http('/auth/google', { token: firebase }), 503, 'AUTENTICACION_NO_DISPONIBLE');
+      verificarError(await vincular(http, tradicional.token, firebase), 503, 'AUTENTICACION_NO_DISPONIBLE');
+    } finally {
+      fallarLectura = false;
+    }
+    fallarTransaccion = true;
+    try {
+      verificarError(await vincular(http, tradicional.token, firebase), 503, 'AUTENTICACION_NO_DISPONIBLE');
+    } finally {
+      fallarTransaccion = false;
+    }
+  });
+
+  await t.test('limita solicitudes por IP e intentos de contraseña por cuenta, aun con otra IP', async () => {
+    const http = clienteHttp();
+    for (let i = 0; i < 30; i += 1) {
+      verificarError(await http('/auth/google', { token: 'incorrecto' }), 401, 'GOOGLE_TOKEN_INVALIDO');
+    }
+    verificarError(await http('/auth/google'), 429, 'DEMASIADOS_INTENTOS');
+
+    const primeraIp = clienteHttp();
+    const segundaIp = clienteHttp();
+    const cuenta = usuario();
+    const { token } = await login(primeraIp, cuenta);
+    const firebase = tokenGoogle(cuenta);
+    for (let i = 0; i < 8; i += 1) {
+      verificarError(await vincular(primeraIp, token, firebase, 'incorrecta'), 403, 'CONFIRMACION_LOCAL_RECHAZADA');
+    }
+    verificarError(await vincular(segundaIp, token, firebase), 429, 'DEMASIADOS_INTENTOS');
+  });
+});
