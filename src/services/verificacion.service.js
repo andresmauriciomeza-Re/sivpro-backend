@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import AppError from '../errors/AppError.js';
 import { query } from '../config/db.js';
+import { conActivacionBloqueada, CUENTA_ACTIVA, ES_EMPLEADO, hashDeToken } from './activacion.service.js';
 import { enviarCorreoVerificacion } from './mail.service.js';
 import { ENLACE_VERIFICACION_INVALIDO } from '../validators/verificacion.validator.js';
 
@@ -19,11 +20,8 @@ const SIN_BASE_DE_DATOS = 'No se pudo conectar con la base de datos.';
 
 const SOLO_CLIENTE = `
   EXISTS (SELECT 1 FROM tb_cliente c WHERE c.id_usuario = u.id_usuario)
-  AND NOT EXISTS (SELECT 1 FROM tb_empleado e WHERE e.id_usuario = u.id_usuario)
+  AND NOT ${ES_EMPLEADO}
 `;
-
-const hashDeToken = (token) =>
-  crypto.createHash('sha256').update(String(token)).digest('hex');
 
 /** Token de un solo uso: el claro va al correo y el hash a la base. */
 export function generarTokenVerificacion() {
@@ -35,28 +33,29 @@ export function generarTokenVerificacion() {
   };
 }
 
-async function consultar(sql, params) {
+async function consultar(operacion) {
   try {
-    return await query(sql, params);
-  } catch (error) {
-    console.error('Error de base de datos:', error.code);
-    throw new AppError(SIN_BASE_DE_DATOS, 503);
+    return await operacion();
+  } catch {
+    throw new AppError(SIN_BASE_DE_DATOS, 503, 'VERIFICACION_NO_DISPONIBLE');
   }
 }
 
 /** POST /auth/verificacion: invalida el token en la misma sentencia (un solo
  *  uso) y devuelve los datos para el correo de bienvenida. */
 export async function verificarCorreo(token) {
-  const { rows } = await consultar(
+  const hash = hashDeToken(token);
+  const { rows } = await consultar(() => conActivacionBloqueada(hash, (client) => client.query(
     `UPDATE tb_usuarios u
         SET token_activacion = NULL,
-            token_activacion_expira = NULL
-      WHERE u.token_activacion = $1
-        AND u.token_activacion_expira > NOW()
-        AND ${SOLO_CLIENTE}
+            token_activacion_expira = NULL,
+            codigo_recuperacion = NULL,
+            codigo_expira = NULL
+      WHERE u.token_activacion = $1 AND u.token_activacion_expira > clock_timestamp()
+        AND ${CUENTA_ACTIVA} AND ${SOLO_CLIENTE}
       RETURNING u.id_usuario, u.tipo_documento, u.nombre, u.correo, u.telefono`,
-    [hashDeToken(token)]
-  );
+    [hash]
+  )));
   const usuario = rows[0];
   if (!usuario) throw new AppError(ENLACE_VERIFICACION_INVALIDO, 400);
 
@@ -77,31 +76,29 @@ export async function verificarCorreo(token) {
  *  genera un token NUEVO (el anterior deja de servir) y reenvía el correo.
  *  Responde SIEMPRE lo mismo, exista o no la cuenta. */
 export async function reenviarVerificacion(correo) {
-  const { rows } = await consultar(
-    `SELECT u.id_usuario, u.nombre, u.correo
+  const { rows: [usuario] } = await consultar(() => query(
+    `SELECT u.id_usuario, u.correo, u.token_activacion
        FROM tb_usuarios u
-      WHERE LOWER(u.correo) = LOWER($1)
-        AND u.token_activacion IS NOT NULL
-        AND ${SOLO_CLIENTE}`,
+      WHERE LOWER(BTRIM(u.correo)) = LOWER(BTRIM($1)) AND u.token_activacion IS NOT NULL
+        AND ${CUENTA_ACTIVA} AND ${SOLO_CLIENTE}
+        AND NOT EXISTS (
+          SELECT 1 FROM tb_usuarios otra
+           WHERE otra.id_usuario <> u.id_usuario AND LOWER(BTRIM(otra.correo)) = LOWER(BTRIM(u.correo))
+        )`,
     [correo]
-  );
-  const usuario = rows[0];
+  ));
   if (usuario) {
-    const { token, hash, vencimiento } = generarTokenVerificacion();
-    await consultar(
-      `UPDATE tb_usuarios
+    const { token, hash } = generarTokenVerificacion();
+    const { rows: [destino] } = await consultar(() => query(
+      `UPDATE tb_usuarios u
           SET token_activacion = $1,
-              token_activacion_expira = NOW() + ($2::int * INTERVAL '1 hour')
-        WHERE id_usuario = $3
-          AND token_activacion IS NOT NULL`,
-      [hash, HORAS_VIGENCIA_VERIFICACION, usuario.id_usuario]
-    );
-    await enviarCorreoVerificacion({
-      nombre: usuario.nombre,
-      correo: usuario.correo,
-      token,
-      vencimiento,
-    });
+              token_activacion_expira = clock_timestamp() + ($2::int * INTERVAL '1 hour')
+        WHERE u.id_usuario = $3 AND u.token_activacion = $4 AND u.correo = $5
+          AND ${CUENTA_ACTIVA} AND ${SOLO_CLIENTE}
+        RETURNING u.nombre, u.correo, u.token_activacion_expira AS vencimiento`,
+      [hash, HORAS_VIGENCIA_VERIFICACION, usuario.id_usuario, usuario.token_activacion, usuario.correo]
+    ));
+    if (destino) await enviarCorreoVerificacion({ ...destino, token });
   }
   return { mensaje: REENVIO_GENERICO };
 }

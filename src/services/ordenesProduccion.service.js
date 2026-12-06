@@ -560,8 +560,8 @@ async function crearPreparacion(datos) {
   }
 }
 
-export async function listarOrdenesProduccion(filtros) {
-  await avanzarAutomaticamente();
+export async function listarOrdenesProduccion(filtros, { avanzar = true } = {}) {
+  if (avanzar) await avanzarAutomaticamente();
   const condiciones = [];
   const valores = [];
   if (filtros.estado !== undefined) {
@@ -608,8 +608,8 @@ export async function listarOrdenesProduccion(filtros) {
   );
 }
 
-export async function obtenerOrdenProduccion(idOrden) {
-  await avanzarAutomaticamente();
+export async function obtenerOrdenProduccion(idOrden, { avanzar = true } = {}) {
+  if (avanzar) await avanzarAutomaticamente();
   const { orden } = await obtenerOrdenEnConexion(pool, idOrden);
   return orden;
 }

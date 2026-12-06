@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { listarMisVentasController, listarVentasController, obtenerMiVentaController, obtenerVentaController } from '../src/controllers/ventas.controller.js';
 import { pool } from '../src/config/db.js';
 import { agruparFilasPorId, listarVentas } from '../src/services/ventas.service.js';
 
@@ -67,4 +68,69 @@ test('el listado expone venta local y hora de finalización calculada con fecha_
     pool.query = original;
     pool.connect = conectarOriginal;
   }
+});
+
+test('el panel del piloto lee lista y detalle sin ejecutar el avance operativo', async (t) => {
+  const intentoAvance = new Error('se intentó iniciar el avance');
+  const conectar = t.mock.method(pool, 'connect', async () => { throw intentoAvance; });
+  t.mock.method(pool, 'query', async (sql) => {
+    assert.match(sql.trim(), /^SELECT\b/i);
+    return { rows: sql.includes('FROM tb_venta ') ? [{ id_venta: 31 }] : [] };
+  });
+  for (const controlador of [listarVentasController, obtenerVentaController]) {
+    const req = { app: { locals: {} }, query: { avanzar: 'false' }, params: { id: '31' } };
+    let respuesta;
+    const res = { json: body => { respuesta = body; } };
+    await controlador(req, res, error => assert.equal(error, intentoAvance));
+    assert.equal(respuesta, undefined);
+    req.app.locals.lecturasOperativasSinAvance = true;
+    await controlador(req, res, error => { throw error; });
+    const fila = Array.isArray(respuesta) ? respuesta[0] : respuesta;
+    assert.equal(fila.id_venta, 31);
+  }
+  assert.equal(conectar.mock.callCount(), 2);
+});
+
+test('Mis pedidos conserva la titularidad y omite el avance solo en el piloto', async (t) => {
+  const intentoAvance = new Error('se intentó iniciar el avance');
+  const conectar = t.mock.method(pool, 'connect', async () => { throw intentoAvance; });
+  const req = {
+    app: { locals: {} },
+    usuario: { id: 'titular' },
+    query: { avanzar: 'false', idUsuario: 'otro' },
+    params: { id: '31' },
+  };
+  t.mock.method(pool, 'query', async (sql, params) => {
+    const consulta = sql.replace(/\s+/g, ' ').trim();
+    assert.match(consulta, /^SELECT\b/i);
+    if (consulta.startsWith('SELECT c.id_usuario')) {
+      assert.deepEqual(params, [Number(req.params.id)]);
+      return { rows: [{ id_usuario: req.params.id === '31' ? 'titular' : 'otro' }] };
+    }
+    if (consulta.includes('FROM tb_venta v')) {
+      assert.match(consulta, /WHERE c\.id_usuario::text = \$1::text/);
+      assert.deepEqual(params, consulta.includes('AND v.id_venta') ? ['titular', 31] : ['titular']);
+      return { rows: [{ id_venta: 31 }] };
+    }
+    assert.match(consulta, /FROM tb_(detalle_venta|pagos)/);
+    return { rows: [] };
+  });
+  let respuesta;
+  const res = { json: body => { respuesta = body; } };
+  for (const controlador of [listarMisVentasController, obtenerMiVentaController]) {
+    req.app.locals.lecturasOperativasSinAvance = false;
+    respuesta = undefined;
+    await controlador(req, res, error => assert.equal(error, intentoAvance));
+    assert.equal(respuesta, undefined);
+
+    req.app.locals.lecturasOperativasSinAvance = true;
+    await controlador(req, res, error => { throw error; });
+    const fila = Array.isArray(respuesta) ? respuesta[0] : respuesta;
+    assert.equal(fila.id_venta, 31);
+  }
+  req.params.id = '32';
+  respuesta = undefined;
+  await obtenerMiVentaController(req, res, error => assert.equal(error.statusCode, 403));
+  assert.equal(respuesta, undefined);
+  assert.equal(conectar.mock.callCount(), 2);
 });

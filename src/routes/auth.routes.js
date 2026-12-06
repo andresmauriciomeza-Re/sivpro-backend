@@ -3,6 +3,8 @@ import {
   limitarCambiosGoogle,
   limitarConfirmacionGoogle,
   limitarIngresoGoogle,
+  limitarRevocacionSesionesCuenta,
+  limitarRevocacionSesionesIp,
   loginRateLimit,
   perfilRateLimit,
 } from '../utils/loginLimiter.js';
@@ -19,6 +21,7 @@ import {
   validarIngresoGoogle,
   validarLogin,
   validarRegistro,
+  validarRevocacionSesiones,
   validarVinculacionGoogle,
 } from '../validators/auth.validator.js';
 import { verificarToken } from '../middlewares/auth.js';
@@ -31,6 +34,7 @@ import {
   obtenerPerfil,
   reenviarVerificacionControlador,
   registrar,
+  revocarSesiones,
   verificarCorreoControlador,
   verificarSesionParaGoogle,
   vincularCuentaGoogle,
@@ -68,6 +72,15 @@ router.post(
   limitarConfirmacionGoogle,
   validarDesvinculacionGoogle,
   desvincularCuentaGoogle
+);
+router.post(
+  '/auth/sesiones/revocar',
+  (_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); },
+  limitarRevocacionSesionesIp,
+  verificarToken,
+  limitarRevocacionSesionesCuenta,
+  validarRevocacionSesiones,
+  revocarSesiones
 );
 router.get('/auth/me', verificarToken, obtenerPerfil);
 router.put(

@@ -44,7 +44,7 @@ export function validarIngresoGoogle(req, res, next) {
   next();
 }
 
-function validarConfirmacionGoogle(body, vincular) {
+function validarConfirmacion(body, vincular, codigo = 'CONFIRMACION_GOOGLE_INVALIDA') {
   const campos = vincular ? ['contrasena', 'firebaseIdToken'] : ['contrasena'];
   if (
     !body || typeof body !== 'object' || Array.isArray(body) ||
@@ -53,17 +53,22 @@ function validarConfirmacionGoogle(body, vincular) {
     !body.contrasena.length || body.contrasena.length > MAX_LENGTH ||
     (vincular && !esIdTokenFirebase(body.firebaseIdToken))
   ) {
-    throw new AppError('Los datos de confirmación son inválidos.', 400, 'CONFIRMACION_GOOGLE_INVALIDA');
+    throw new AppError('Los datos de confirmación son inválidos.', 400, codigo);
   }
 }
 
 export function validarVinculacionGoogle(req, res, next) {
-  validarConfirmacionGoogle(req.body, true);
+  validarConfirmacion(req.body, true);
   next();
 }
 
 export function validarDesvinculacionGoogle(req, res, next) {
-  validarConfirmacionGoogle(req.body, false);
+  validarConfirmacion(req.body, false);
+  next();
+}
+
+export function validarRevocacionSesiones(req, res, next) {
+  validarConfirmacion(req.body, false, 'CONFIRMACION_SESIONES_INVALIDA');
   next();
 }
 

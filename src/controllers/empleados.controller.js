@@ -12,7 +12,7 @@ import {
 
 export async function crearEmpleadoControlador(req, res, next) {
   try {
-    res.status(201).json(await crearEmpleado(req.body));
+    res.status(201).json(await crearEmpleado(req.body, { id: req.usuario.id, version: req.sesion.version }));
   } catch (error) { next(error); }
 }
 
@@ -48,18 +48,18 @@ export async function miContratacionControlador(req, res, next) {
 
 export async function editarEmpleadoControlador(req, res, next) {
   try {
-    res.status(200).json(await editarEmpleado(Number(req.params.id), req.body, req.usuario.id));
+    res.status(200).json(await editarEmpleado(Number(req.params.id), req.body, { id: req.usuario.id, version: req.sesion.version }));
   } catch (error) { next(error); }
 }
 
 export async function cambiarEstadoEmpleadoControlador(req, res, next) {
   try {
-    res.status(200).json(await cambiarEstadoEmpleado(Number(req.params.id), req.body.estado, req.usuario.id));
+    res.status(200).json(await cambiarEstadoEmpleado(Number(req.params.id), req.body.estado, { id: req.usuario.id, version: req.sesion.version }));
   } catch (error) { next(error); }
 }
 
 export async function crearContratacionControlador(req, res, next) {
   try {
-    res.status(201).json(await crearContratacion(Number(req.params.id), req.body, req.usuario.id));
+    res.status(201).json(await crearContratacion(Number(req.params.id), req.body, { id: req.usuario.id, version: req.sesion.version }));
   } catch (error) { next(error); }
 }

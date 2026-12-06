@@ -117,7 +117,7 @@ function validarPago(pago, { panel = false } = {}) {
   if (!TIPOS_PAGO.includes(tipo) || (!panel && tipo === 'Efectivo')) {
     throw new AppError('El tipo de pago no es válido para este canal.', 400);
   }
-  const comprobante = pago?.comprobante == null ? null : texto(pago.comprobante, 'comprobante', 2048);
+  const comprobante = pago?.comprobante == null ? null : referenciaComprobante(pago.comprobante, 2048);
   if (!panel && !comprobante) throw new AppError('El comprobante de pago es obligatorio.', 400);
   return { tipo, comprobante, montoDeclarado: validarMontoDeclarado(pago?.monto_declarado) };
 }
@@ -159,12 +159,26 @@ export function validarAnulacion(body) {
   const motivo = validarMotivoAnulacion(body?.motivo);
   const comprobante = body?.comprobante == null || body.comprobante === ''
     ? null
-    : texto(body.comprobante, 'comprobante', 500);
+    : referenciaComprobante(body.comprobante, 500);
   return { motivo, comprobante };
 }
 
+function referenciaComprobante(valor, maximo) {
+  const referencia = texto(valor, 'comprobante', maximo);
+  let destino;
+  try {
+    destino = new URL(referencia);
+  } catch {
+    throw new AppError('El comprobante debe tener una URL HTTPS válida.', 400);
+  }
+  if (destino.protocol !== 'https:' || destino.username || destino.password) {
+    throw new AppError('El comprobante debe tener una URL HTTPS válida.', 400);
+  }
+  return referencia;
+}
+
 export function validarComprobante(body) {
-  const comprobante = texto(body?.comprobante, 'comprobante', 2048);
+  const comprobante = referenciaComprobante(body?.comprobante, 2048);
   const tipo = texto(body?.tipo, 'tipo de pago', 30);
   if (!['Nequi', 'Bancolombia'].includes(tipo)) throw new AppError('El tipo de pago no es válido.', 400);
   return { comprobante, tipo, montoDeclarado: validarMontoDeclarado(body?.monto_declarado) };

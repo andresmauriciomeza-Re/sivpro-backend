@@ -45,6 +45,8 @@ export async function verificarToken(req, res, next) {
     req.sesion = {
       origen: payload.origen ?? 'contrasena',
       version: Number(usuario.token_version ?? 0),
+      expira: Number.isFinite(payload.exp) ? payload.exp * 1000 : null,
+      rolInicial: payload.rol,
     };
     return next();
   } catch (error) {

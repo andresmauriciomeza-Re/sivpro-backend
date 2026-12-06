@@ -53,7 +53,7 @@ export function reiniciarIntentos(clave) {
   intentos.delete(clave);
 }
 
-function crearLimiteGoogle(maximo, obtenerClave) {
+function crearLimiteAutenticacion(maximo, obtenerClave) {
   const entradas = new Map();
   let proximaLimpieza = 0;
   return (req, res, next) => {
@@ -82,9 +82,11 @@ function crearLimiteGoogle(maximo, obtenerClave) {
   };
 }
 
-export const limitarIngresoGoogle = crearLimiteGoogle(30, req => req.ip);
-export const limitarCambiosGoogle = crearLimiteGoogle(20, req => req.ip);
-export const limitarConfirmacionGoogle = crearLimiteGoogle(8, req => String(req.usuario.id));
+export const limitarIngresoGoogle = crearLimiteAutenticacion(30, req => req.ip);
+export const limitarCambiosGoogle = crearLimiteAutenticacion(20, req => req.ip);
+export const limitarConfirmacionGoogle = crearLimiteAutenticacion(8, req => String(req.usuario.id));
+export const limitarRevocacionSesionesIp = crearLimiteAutenticacion(20, req => req.ip);
+export const limitarRevocacionSesionesCuenta = crearLimiteAutenticacion(8, req => String(req.usuario.id));
 
 // ── Actualización de perfil (PUT /auth/perfil) ─────────────────────────
 // Mismo estilo que las demás rutas de auth: cuenta cada intento (no solo los

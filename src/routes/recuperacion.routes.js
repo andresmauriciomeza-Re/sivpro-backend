@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { solicitarRateLimit } from '../utils/recoveryLimiter.js';
+import { solicitarRateLimit, verificarRateLimit } from '../utils/recoveryLimiter.js';
 import {
   validarSolicitudRecuperacion,
   validarVerificacionCodigo,
@@ -23,12 +23,14 @@ router.post(
 router.post(
   '/auth/recuperar/verificar',
   validarVerificacionCodigo,
+  verificarRateLimit,
   verificarCodigo
 );
 
 router.post(
   '/auth/recuperar/restablecer',
   validarRestablecimiento,
+  verificarRateLimit,
   restablecer
 );
 

@@ -6,6 +6,7 @@ import {
   loginGoogle,
   obtenerUsuarioPorId,
   registrarCliente,
+  revocarSesionesUsuario,
   vincularGoogle,
 } from '../services/auth.service.js';
 import { googleSignInHabilitado, verificarIdentidadGoogle } from '../config/firebase.js';
@@ -77,6 +78,11 @@ export async function vincularCuentaGoogle(req, res) {
 export async function desvincularCuentaGoogle(req, res) {
   await comprobarEsquemaGoogle();
   await desvincularGoogle(req.usuario.id, req.sesion.version, req.body.contrasena);
+  res.status(204).end();
+}
+
+export async function revocarSesiones(req, res) {
+  await revocarSesionesUsuario(req.usuario.id, req.sesion.version, req.body.contrasena);
   res.status(204).end();
 }
 

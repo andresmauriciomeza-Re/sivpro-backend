@@ -2,9 +2,14 @@ import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import AppError from '../errors/AppError.js';
 import { query, transaction } from '../config/db.js';
+import { CUENTA_ACTIVA, ES_EMPLEADO } from './activacion.service.js';
 import { contratoAbiertoSql, contratoVigenteSql } from '../utils/contratacion.js';
 import { fechaHoraBogota } from '../utils/produccion.js';
 import { enviarAvisoIngresoEquipo, enviarInvitacionEmpleado } from './mail.service.js';
+import {
+  autorizarGestionAccesos, bloquearGobiernoAccesos, comprobarDelegacionCuenta,
+  comprobarDelegacionRoles, medirContinuidadAdministrativa, protegerContinuidadAdministrativa,
+} from './roles.service.js';
 
 // Alta de empleado con invitación por correo. El formulario NO pide contraseña:
 // la cuenta se crea con el hash de un valor aleatorio que nadie conoce (así se
@@ -47,11 +52,11 @@ const vencimientoDeToken = () =>
 
 /** Roles base que TODO empleado lleva (Empleado es su rol de cuenta, Cliente
  *  viaja en tb_empleado_roles junto con los cargos). */
-async function resolverRolesBase() {
-  const { rows } = await query(
+async function resolverRolesBase(client) {
+  const { rows } = await client.query(
     `SELECT id_rol, LOWER(TRIM(nombre)) AS nombre
        FROM tb_roles
-      WHERE LOWER(TRIM(nombre)) IN ('empleado', 'cliente')`,
+      WHERE LOWER(TRIM(nombre)) IN ('empleado', 'cliente') AND estado = TRUE`,
     []
   );
   const porNombre = new Map(rows.map((fila) => [fila.nombre, fila.id_rol]));
@@ -66,7 +71,7 @@ async function resolverRolesBase() {
 /** Cargos del formulario → ids de tb_roles (se resuelven por NOMBRE, porque los
  *  ids locales del panel no son los ids de la base). Empleado y Cliente no se
  *  repiten; Administrador está prohibido. */
-async function resolverCargos(cargos) {
+async function resolverCargos(client, cargos) {
   const nombres = [...new Set((cargos ?? []).map((cargo) => String(cargo).trim()).filter(Boolean))];
   for (const nombre of nombres) {
     if (normalizar(nombre) === 'administrador') {
@@ -76,7 +81,7 @@ async function resolverCargos(cargos) {
   const pendientes = nombres.filter((nombre) => !['empleado', 'cliente'].includes(normalizar(nombre)));
   if (pendientes.length === 0) return [];
 
-  const { rows } = await query(
+  const { rows } = await client.query(
     `SELECT id_rol, LOWER(TRIM(nombre)) AS nombre
        FROM tb_roles
       WHERE LOWER(TRIM(nombre)) = ANY($1) AND estado = TRUE`,
@@ -132,43 +137,44 @@ async function datosDeContratacion(documento) {
  * El correo se manda esperando el resultado para poder avisar al panel si falla:
  * el empleado se crea igual, con o sin correo.
  */
-export async function crearEmpleado(datos) {
+export async function crearEmpleado(datos, actor) {
   const documento = String(datos.numeroDocumento).trim();
-  const correo = datos.correo;
-
-  const { rolEmpleado, rolCliente } = await resolverRolesBase();
-  const idsCargos = await resolverCargos(datos.cargos ?? []);
-
-  // El correo puede ser de ESTA persona (o estar libre), nunca de otra cuenta.
-  const { rows: duenosCorreo } = await query(
-    'SELECT id_usuario FROM tb_usuarios WHERE LOWER(correo) = LOWER($1)',
-    [correo]
-  );
-  if (duenosCorreo.some((fila) => String(fila.id_usuario) !== documento)) {
-    throw new AppError(MENSAJE_CORREO_DE_OTRO, 409);
-  }
-
-  const { rows: cuentas } = await query(
-    'SELECT id_usuario, contrasena FROM tb_usuarios WHERE id_usuario = $1',
-    [documento]
-  );
-  const existente = cuentas[0];
-  if (existente) {
-    const { rows: yaEmpleado } = await query(
-      'SELECT 1 FROM tb_empleado WHERE id_usuario = $1',
-      [documento]
-    );
-    if (yaEmpleado.length) throw new AppError(MENSAJE_EMPLEADO_EXISTENTE, 409);
-  }
-
-  // Caso especial: ya tiene contraseña → NO se crea usuario ni se pide otra.
-  const cuentaConContrasena = Boolean(existente?.contrasena);
   const { token, hash: hashToken } = generarTokenActivacion();
-  const contrasenaTemporal = crypto.randomBytes(48).toString('base64url');
-  const hashContrasena = await bcrypt.hash(contrasenaTemporal, 10);
+  const hashContrasena = await bcrypt.hash(crypto.randomBytes(48).toString('base64url'), 10);
   const nombreNormalizado = normalizarNombre(datos.nombre);
 
-  await transaction(async (client) => {
+  const { correo, cuentaConContrasena } = await transaction(async (client) => {
+    await bloquearGobiernoAccesos(client);
+    const autoridad = await autorizarGestionAccesos(client, actor, 'Producción', 'Empleados', 'Crear');
+    const { rolEmpleado, rolCliente } = await resolverRolesBase(client);
+    const idsCargos = await resolverCargos(client, datos.cargos);
+    await comprobarDelegacionRoles(client, autoridad, [rolEmpleado, rolCliente, ...idsCargos]);
+
+    if (esSuperAdminId(documento) || documento === String(actor.id)) {
+      throw new AppError('Esta cuenta está protegida para la contratación.', 403);
+    }
+    const { rows: [existente] } = await client.query(
+      `SELECT u.id_usuario, u.id_rol, u.estado, u.contrasena, u.correo, u.token_activacion,
+              EXISTS (SELECT 1 FROM tb_empleado e WHERE e.id_usuario = u.id_usuario) AS es_empleado
+         FROM tb_usuarios u WHERE u.id_usuario = $1 FOR UPDATE`, [documento]
+    );
+    if (existente?.es_empleado) throw new AppError(MENSAJE_EMPLEADO_EXISTENTE, 409);
+    if (existente && (existente.id_rol !== rolCliente || !existente.estado || existente.token_activacion)) {
+      throw new AppError('La cuenta existente no es elegible para la contratación.', 403);
+    }
+    if (existente) await comprobarDelegacionCuenta(client, autoridad, documento);
+    const cuentaConContrasena = Boolean(existente?.contrasena);
+    const correo = existente?.correo ?? datos.correo;
+    if (cuentaConContrasena && !existente.correo) {
+      throw new AppError('La cuenta existente carece de un correo autorizado.', 409);
+    }
+    const { rows: duenosCorreo } = await client.query(
+      'SELECT id_usuario FROM tb_usuarios WHERE LOWER(BTRIM(correo)) = LOWER(BTRIM($1)) AND id_usuario <> $2',
+      [correo, documento]
+    );
+    if (duenosCorreo.length) throw new AppError(MENSAJE_CORREO_DE_OTRO, 409);
+    const antes = await medirContinuidadAdministrativa(client);
+
     if (!existente) {
       await client.query(
         `INSERT INTO tb_usuarios
@@ -183,7 +189,8 @@ export async function crearEmpleado(datos) {
       // cuenta real con el correo del formulario y la invitación normal.
       await client.query(
         `UPDATE tb_usuarios
-            SET correo = $1, contrasena = $2, id_rol = $3, estado = $4,
+            SET correo = $1, contrasena = $2, id_rol = $3, estado = $4, token_version = token_version + 1,
+                codigo_recuperacion = NULL, codigo_expira = NULL,
                 token_activacion = $5,
                 token_activacion_expira = NOW() + ($6::int * INTERVAL '1 hour')
           WHERE id_usuario = $7`,
@@ -193,7 +200,8 @@ export async function crearEmpleado(datos) {
       // Caso especial: cuenta con contraseña. Solo se asigna el rol Empleado;
       // el estado de su cuenta no se toca (sigue siendo la suya).
       await client.query(
-        'UPDATE tb_usuarios SET id_rol = $1 WHERE id_usuario = $2',
+        `UPDATE tb_usuarios SET id_rol = $1, token_version = token_version + 1,
+            codigo_recuperacion = NULL, codigo_expira = NULL WHERE id_usuario = $2`,
         [rolEmpleado, documento]
       );
     }
@@ -227,6 +235,16 @@ export async function crearEmpleado(datos) {
       'INSERT INTO tb_cliente (id_usuario, estado) VALUES ($1, $2) ON CONFLICT DO NOTHING',
       [documento, datos.estado]
     );
+    await protegerContinuidadAdministrativa(client, antes);
+    return { correo, cuentaConContrasena };
+  }).catch((error) => {
+    if (error.code === '23505' && error.constraint === 'tb_usuarios_correo_key') {
+      throw new AppError(MENSAJE_CORREO_DE_OTRO, 409);
+    }
+    if (error.code === '23505' && error.constraint === 'tb_usuarios_pkey') {
+      throw new AppError('La cuenta cambió durante la contratación. Vuelve a consultarla.', 409);
+    }
+    throw error;
   });
 
   const datosCorreo = {
@@ -260,41 +278,42 @@ export async function reenviarInvitacion(idUsuario) {
   const documento = String(idUsuario).trim();
 
   const { rows } = await query(
-    `SELECT u.nombre, u.correo, u.tipo_documento,
-            (u.token_activacion IS NOT NULL) AS pendiente
+    `SELECT u.token_activacion, u.correo
        FROM tb_usuarios u
-      WHERE u.id_usuario = $1
-        AND EXISTS (SELECT 1 FROM tb_empleado e WHERE e.id_usuario = u.id_usuario)`,
+      WHERE u.id_usuario = $1 AND ${ES_EMPLEADO}`,
     [documento]
   );
   const usuario = rows[0];
   if (!usuario) throw new AppError('Empleado no encontrado.', 404);
-  if (!usuario.pendiente) throw new AppError('Esta cuenta ya fue activada.', 409);
+  if (!usuario.token_activacion) throw new AppError('Esta cuenta ya fue activada.', 409);
 
   const { token, hash } = generarTokenActivacion();
-  await query(
-    `UPDATE tb_usuarios
+  const { rows: [destino] } = await query(
+    `UPDATE tb_usuarios u
         SET token_activacion = $1,
-            token_activacion_expira = NOW() + ($2::int * INTERVAL '1 hour')
-      WHERE id_usuario = $3`,
-    [hash, HORAS_VIGENCIA_TOKEN, documento]
+            token_activacion_expira = clock_timestamp() + ($2::int * INTERVAL '1 hour')
+      WHERE u.id_usuario = $3 AND u.token_activacion = $4 AND u.correo = $5
+        AND ${CUENTA_ACTIVA} AND ${ES_EMPLEADO}
+      RETURNING u.nombre, u.correo, u.tipo_documento, u.token_activacion_expira AS vencimiento`,
+    [hash, HORAS_VIGENCIA_TOKEN, documento, usuario.token_activacion, usuario.correo]
   );
+  if (!destino) throw new AppError('La invitación ya cambió o la cuenta está inactiva.', 409);
 
   const { roles, fechaInicio } = await datosDeContratacion(documento);
   const correoEnviado = await enviarInvitacionEmpleado({
-    nombre: usuario.nombre,
-    correo: usuario.correo,
-    tipoDocumento: usuario.tipo_documento,
+    nombre: destino.nombre,
+    correo: destino.correo,
+    tipoDocumento: destino.tipo_documento,
     numeroDocumento: documento,
     roles,
     fechaInicio,
     token,
-    vencimiento: vencimientoDeToken(),
+    vencimiento: destino.vencimiento,
   });
 
   return {
     mensaje: 'Invitación reenviada.',
-    correo: usuario.correo,
+    correo: destino.correo,
     correoEnviado,
   };
 }
@@ -315,8 +334,6 @@ export async function listarInvitacionesPendientes() {
 // único que sigue recibiendo el documento.
 // ---------------------------------------------------------------------------
 
-const MENSAJE_SUPER_ADMIN_ESTADO = 'El super administrador no se puede desactivar.';
-const MENSAJE_SUPER_ADMIN_CONTRATO = 'La contratación del super administrador no se puede cerrar.';
 
 const superAdminId = () => String(process.env.SUPER_ADMIN_ID || '').trim();
 const esSuperAdminId = (id) => Boolean(superAdminId()) && String(id) === superAdminId();
@@ -421,16 +438,35 @@ export async function miContratacion(idUsuario) {
 /** Lee y bloquea la ficha del empleado dentro de la transacción. */
 async function bloquearEmpleado(client, idEmpleado) {
   const { rows } = await client.query(
-    `SELECT e.id_empleado, e.id_usuario, e.estado, u.nombre, u.correo, u.tipo_documento,
+    `SELECT e.id_empleado, e.id_usuario, e.estado, u.nombre, u.correo, u.tipo_documento, r.nombre AS rol,
             (u.token_activacion IS NOT NULL) AS pendiente
        FROM tb_empleado e
        JOIN tb_usuarios u ON u.id_usuario = e.id_usuario
+       JOIN tb_roles r ON r.id_rol = u.id_rol
       WHERE e.id_empleado = $1
-      FOR UPDATE OF e`,
+      FOR UPDATE OF e, u`,
     [idEmpleado]
   );
   if (!rows[0]) throw new AppError('Empleado no encontrado.', 404);
   return rows[0];
+}
+
+async function prepararCambioEmpleado(client, actor, idEmpleado) {
+  await bloquearGobiernoAccesos(client);
+  const autoridad = await autorizarGestionAccesos(client, actor, 'Producción', 'Empleados', 'Editar');
+  const empleado = await bloquearEmpleado(client, idEmpleado);
+  const documento = String(empleado.id_usuario);
+  if (documento === String(actor.id)) throw new AppError('No puedes cambiar tu propia contratación.', 403);
+  if (esSuperAdminId(documento) || normalizar(empleado.rol) !== 'empleado') {
+    throw new AppError('La cuenta del empleado está protegida.', 403);
+  }
+  await comprobarDelegacionCuenta(client, autoridad, documento);
+  return { empleado, autoridad, antes: await medirContinuidadAdministrativa(client) };
+}
+
+async function cerrarCambioEmpleado(client, empleado, antes) {
+  await client.query('UPDATE tb_usuarios SET token_version = token_version + 1 WHERE id_usuario = $1', [empleado.id_usuario]);
+  await protegerContinuidadAdministrativa(client, antes);
 }
 
 async function reemplazarRoles(client, idContrato, idsRoles) {
@@ -463,8 +499,8 @@ async function contarCargosDelContrato(client, idContrato) {
  * nueva con sus cargos. Es el mismo cuerpo que usaba POST /empleados/:id/
  * contrataciones, para que la reactivación desde la edición haga lo mismo.
  */
-async function nuevaContratacionEn(client, idEmpleado, { fechaInicio, fechaFinal, idsCargos, rolCliente, esSuper = false, abiertas = null }) {
-  const abiertasActuales = abiertas ?? (await client.query(
+async function nuevaContratacionEn(client, idEmpleado, { fechaInicio, fechaFinal, idsCargos, rolCliente }) {
+  const { rows: abiertasActuales } = await client.query(
     `SELECT ce.id_contrato,
             to_char(ce.fecha_inicio, 'YYYY-MM-DD') AS fecha_inicio,
             (($1::date - 1) < ce.fecha_inicio) AS inicio_invalido
@@ -472,10 +508,7 @@ async function nuevaContratacionEn(client, idEmpleado, { fechaInicio, fechaFinal
       WHERE ce.id_empleado = $2 AND ${contratoAbiertoSql('ce')}
       FOR UPDATE`,
     [fechaInicio, idEmpleado]
-  )).rows;
-  if (esSuper && abiertasActuales.length) {
-    throw new AppError(MENSAJE_SUPER_ADMIN_CONTRATO, 403);
-  }
+  );
   const invalida = abiertasActuales.find((fila) => fila.inicio_invalido);
   if (invalida) {
     throw new AppError(
@@ -504,19 +537,17 @@ async function nuevaContratacionEn(client, idEmpleado, { fechaInicio, fechaFinal
 }
 
 /** Edita el contrato abierto de un empleado activo. Los datos personales se gestionan en Perfil. */
-export async function editarEmpleado(idEmpleado, datos, idSolicitante) {
+export async function editarEmpleado(idEmpleado, datos, actor) {
   const tocaContrato = datos.cargos !== undefined || datos.fechaFinal !== undefined;
-  const { rolCliente } = await resolverRolesBase();
-  const idsCargos = datos.cargos !== undefined ? await resolverCargos(datos.cargos) : null;
 
   await transaction(async (client) => {
-    const empleado = await bloquearEmpleado(client, idEmpleado);
-    const documento = String(empleado.id_usuario);
+    const { empleado, autoridad, antes } = await prepararCambioEmpleado(client, actor, idEmpleado);
     if (!empleado.estado) throw new AppError('Activa al empleado antes de editar su contrato.', 409);
-    if (documento === String(idSolicitante)) throw new AppError('No puedes editar tu propio contrato.', 403);
-    if (esSuperAdminId(documento)) throw new AppError(MENSAJE_SUPER_ADMIN_CONTRATO, 403);
     if (datos.estado === false) throw new AppError('Desactiva al empleado desde su acción de estado.', 409);
     if (!tocaContrato) return;
+    const { rolCliente } = await resolverRolesBase(client);
+    const idsCargos = datos.cargos !== undefined ? await resolverCargos(client, datos.cargos) : null;
+    if (idsCargos) await comprobarDelegacionRoles(client, autoridad, [rolCliente, ...idsCargos]);
 
     const { rows: [contrato] } = await client.query(
       `SELECT ce.id_contrato,
@@ -539,18 +570,16 @@ export async function editarEmpleado(idEmpleado, datos, idSolicitante) {
       [fechaFinal, contrato.id_contrato]
     );
     if (idsCargos) await reemplazarRoles(client, contrato.id_contrato, [rolCliente, ...idsCargos]);
+    await cerrarCambioEmpleado(client, empleado, antes);
   });
 
   return { mensaje: 'Empleado actualizado.', correoEnviado: null };
 }
 
 /** Cambia la ficha del empleado y conserva su cuenta de cliente. */
-export async function cambiarEstadoEmpleado(idEmpleado, estado, idSolicitante) {
+export async function cambiarEstadoEmpleado(idEmpleado, estado, actor) {
   return transaction(async (client) => {
-    const empleado = await bloquearEmpleado(client, idEmpleado);
-    const documento = String(empleado.id_usuario);
-    if (documento === String(idSolicitante)) throw new AppError('No puedes cambiar el estado de tu propio contrato.', 403);
-    if (!estado && esSuperAdminId(documento)) throw new AppError(MENSAJE_SUPER_ADMIN_ESTADO, 403);
+    const { empleado, antes } = await prepararCambioEmpleado(client, actor, idEmpleado);
     if (estado && !empleado.estado) {
       const { rows: [contrato] } = await client.query(
         `SELECT ce.id_contrato FROM tb_contratacion_empleado ce
@@ -562,7 +591,10 @@ export async function cambiarEstadoEmpleado(idEmpleado, estado, idSolicitante) {
         throw new AppError('Registra una contratación vigente con al menos un cargo activo.', 409);
       }
     }
-    await client.query('UPDATE tb_empleado SET estado = $1 WHERE id_empleado = $2', [estado, idEmpleado]);
+    if (estado !== empleado.estado) {
+      await client.query('UPDATE tb_empleado SET estado = $1 WHERE id_empleado = $2', [estado, idEmpleado]);
+      await cerrarCambioEmpleado(client, empleado, antes);
+    }
     return { mensaje: estado ? 'Empleado activado.' : 'Empleado desactivado.' };
   });
 }
@@ -572,42 +604,20 @@ export async function cambiarEstadoEmpleado(idEmpleado, estado, idSolicitante) {
  * (vigentes o por empezar) se cierran solas con fecha_final = nuevo inicio − 1 día;
  * si eso dejaría la fecha final antes de su inicio, 400. Las ya cerradas no se tocan.
  */
-export async function crearContratacion(idEmpleado, datos, idSolicitante) {
-  const { rolCliente } = await resolverRolesBase();
-  const idsCargos = await resolverCargos(datos.cargos);
-
+export async function crearContratacion(idEmpleado, datos, actor) {
   await transaction(async (client) => {
-    const empleado = await bloquearEmpleado(client, idEmpleado);
-    if (String(empleado.id_usuario) === String(idSolicitante)) {
-      throw new AppError('No puedes cambiar tu propia contratación.', 403);
-    }
-    const esSuper = esSuperAdminId(empleado.id_usuario);
-    if (esSuper && (!datos.estado || datos.fechaFinal)) {
-      throw new AppError(MENSAJE_SUPER_ADMIN_CONTRATO, 403);
-    }
-
-    const { rows: abiertas } = await client.query(
-      `SELECT ce.id_contrato,
-              to_char(ce.fecha_inicio, 'YYYY-MM-DD') AS fecha_inicio,
-              (($1::date - 1) < ce.fecha_inicio) AS inicio_invalido
-         FROM tb_contratacion_empleado ce
-        WHERE ce.id_empleado = $2 AND ${contratoAbiertoSql('ce')}
-        FOR UPDATE`,
-      [datos.fechaInicio, idEmpleado]
-    );
-    if (abiertas.length && esSuper) {
-      throw new AppError(MENSAJE_SUPER_ADMIN_CONTRATO, 403);
-    }
-
+    const { empleado, autoridad, antes } = await prepararCambioEmpleado(client, actor, idEmpleado);
+    const { rolCliente } = await resolverRolesBase(client);
+    const idsCargos = await resolverCargos(client, datos.cargos);
+    await comprobarDelegacionRoles(client, autoridad, [rolCliente, ...idsCargos]);
     await nuevaContratacionEn(client, idEmpleado, {
       fechaInicio: datos.fechaInicio,
       fechaFinal: datos.fechaFinal,
       idsCargos,
       rolCliente,
-      esSuper,
-      abiertas,
     });
     await client.query('UPDATE tb_empleado SET estado = $1 WHERE id_empleado = $2', [datos.estado, idEmpleado]);
+    await cerrarCambioEmpleado(client, empleado, antes);
   });
 
   return { mensaje: 'Nueva contratación registrada.' };

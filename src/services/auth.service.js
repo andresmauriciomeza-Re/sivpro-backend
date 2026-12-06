@@ -36,7 +36,8 @@ const CONSULTA_LOGIN = `
          r.nombre AS rol, r.estado AS rol_estado, ${ESTADO_VINCULO_GOOGLE}
   FROM tb_usuarios u
   JOIN tb_roles r ON r.id_rol = u.id_rol
-  WHERE LOWER(u.correo) = LOWER($1) AND u.correo IS NOT NULL
+  WHERE LOWER(BTRIM(u.correo)) = LOWER(BTRIM($1))
+  LIMIT 2
 `;
 
 const CONSULTA_POR_ID = `
@@ -74,6 +75,33 @@ const CONSULTA_ESQUEMA_GOOGLE = `
   WHERE t.oid = to_regclass('public.tb_usuarios') AND t.oid = to_regclass('tb_usuarios')
 `;
 
+export function accesoEfectivoSql({ filtroCuentas = '', parametroSuper }) {
+  return `empleados_vigentes AS (
+      SELECT e.id_usuario, ce.id_contrato
+      FROM tb_empleado e
+      JOIN tb_contratacion_empleado ce ON ce.id_empleado = e.id_empleado AND ${contratoVigenteSql('ce')}
+      WHERE e.estado
+    ),
+    cuentas AS (
+      SELECT u.id_usuario, u.token_version, CASE
+        WHEN lower(btrim(r.nombre)) = 'empleado'
+          AND u.id_usuario::text <> ${parametroSuper}
+          AND EXISTS (SELECT 1 FROM tb_empleado e WHERE e.id_usuario = u.id_usuario)
+          AND NOT EXISTS (SELECT 1 FROM empleados_vigentes e WHERE e.id_usuario = u.id_usuario)
+        THEN (SELECT id_rol FROM tb_roles WHERE lower(btrim(nombre)) = 'cliente' AND estado LIMIT 1)
+        ELSE u.id_rol END AS id_rol_efectivo
+      FROM tb_usuarios u JOIN tb_roles r ON r.id_rol = u.id_rol AND r.estado
+      WHERE u.estado ${filtroCuentas}
+    ), asignaciones AS (
+      SELECT id_usuario, id_rol_efectivo AS id_rol FROM cuentas
+      UNION
+      SELECT c.id_usuario, er.id_rol FROM cuentas c
+      JOIN empleados_vigentes e ON e.id_usuario = c.id_usuario
+      JOIN tb_empleado_roles er ON er.id_contrato = e.id_contrato
+      JOIN tb_roles r ON r.id_rol = er.id_rol AND r.estado
+    )`;
+}
+
 const PERMISOS_ROL_BASE = `
   SELECT p.modulo, p.nombre AS permiso, pr.nombre AS privilegio
   FROM tb_roles_permiso rp
@@ -94,9 +122,9 @@ const PERMISOS_ROLES_EXTRA = `
   WHERE e.id_usuario = $1 AND e.estado = TRUE
 `;
 
-async function consultar(sql, params) {
+async function consultar(sql, params, client) {
   try {
-    return await query(sql, params);
+    return await (client ? client.query(sql, params) : query(sql, params));
   } catch (error) {
     console.error('Error de base de datos:', error.code);
     throw new AppError(SIN_BASE_DE_DATOS, 503);
@@ -110,7 +138,7 @@ async function consultar(sql, params) {
  * reactivarlo o contratarlo de nuevo recupera todo. El super administrador
  * nunca se evalúa. Una cuenta con rol Empleado SIN ficha en tb_empleado no se toca.
  */
-export async function rolBaseEfectivo(idRol, idUsuario) {
+export async function rolBaseEfectivo(idRol, idUsuario, client) {
   const { rows } = await consultar(
     `SELECT r.id_rol, r.nombre,
             (LOWER(TRIM(r.nombre)) = 'empleado') AS es_empleado,
@@ -122,7 +150,7 @@ export async function rolBaseEfectivo(idRol, idUsuario) {
             ) AS activo
        FROM tb_roles r
       WHERE r.id_rol = $1`,
-    [idRol, idUsuario]
+    [idRol, idUsuario], client
   );
   const actual = rows[0];
   const superAdminId = String(process.env.SUPER_ADMIN_ID || '').trim();
@@ -132,16 +160,16 @@ export async function rolBaseEfectivo(idRol, idUsuario) {
   }
   const { rows: cliente } = await consultar(
     "SELECT id_rol, nombre FROM tb_roles WHERE LOWER(TRIM(nombre)) = 'cliente' AND estado = TRUE",
-    []
+    [], client
   );
-  return cliente[0] ?? { id_rol: idRol, nombre: actual.nombre };
+  return cliente[0] ?? { id_rol: null, nombre: 'Cliente' };
 }
 
-export async function obtenerPermisos(idRolCuenta, idUsuario, rolBase) {
-  const { id_rol: idRol } = rolBase ?? (await rolBaseEfectivo(idRolCuenta, idUsuario));
+export async function obtenerPermisos(idRolCuenta, idUsuario, rolBase, client) {
+  const { id_rol: idRol } = rolBase ?? (await rolBaseEfectivo(idRolCuenta, idUsuario, client));
   const [base, extra] = await Promise.all([
-    consultar(PERMISOS_ROL_BASE, [idRol]),
-    consultar(PERMISOS_ROLES_EXTRA, [idUsuario]),
+    consultar(PERMISOS_ROL_BASE, [idRol], client),
+    consultar(PERMISOS_ROLES_EXTRA, [idUsuario], client),
   ]);
 
   const permisos = new Map();
@@ -225,7 +253,7 @@ export async function login(correo, contrasena) {
   const { rows } = await consultar(CONSULTA_LOGIN, [correo]);
   const usuario = rows[0];
 
-  if (!usuario) {
+  if (rows.length !== 1) {
     throw new AppError(CREDENCIALES_INVALIDAS, 401);
   }
 
@@ -307,13 +335,13 @@ export async function comprobarEsquemaGoogle() {
   if (esquema?.esquema_google_preparado !== true) throw identidadGoogleNoDisponible();
 }
 
-export function loginGoogle({ firebaseUid, googleSubject }) {
+export function loginGoogle({ firebaseUid, googleSubject, correo }) {
   return operarIdentidadGoogle(async () => {
     const { rows: [usuario] } = await query(
       `${CONSULTA_CUENTA_GOOGLE} WHERE u.firebase_uid = $1 AND u.google_subject = $2`,
       [firebaseUid, googleSubject]
     );
-    if (!cuentaHabilitadaParaGoogle(usuario)) {
+    if (!cuentaHabilitadaParaGoogle(usuario) || usuario.correo?.trim().toLowerCase() !== correo) {
       throw new AppError('El acceso con Google no está habilitado para esta identidad.', 403, 'ACCESO_GOOGLE_NO_HABILITADO');
     }
     // El JWT conserva la versión leída junto al vínculo. Una desvinculación
@@ -324,6 +352,32 @@ export function loginGoogle({ firebaseUid, googleSubject }) {
 
 function confirmacionLocalRechazada() {
   return new AppError('No se pudo confirmar la identidad de SIVPRO.', 403, 'CONFIRMACION_LOCAL_RECHAZADA');
+}
+
+export async function revocarSesionesUsuario(idUsuario, version, contrasena) {
+  const { rows: [usuario] } = await consultar(
+    `SELECT u.contrasena, u.token_version
+       FROM tb_usuarios u JOIN tb_roles r ON r.id_rol = u.id_rol
+      WHERE u.id_usuario = $1 AND u.estado AND r.estado AND u.token_activacion IS NULL`,
+    [idUsuario]
+  );
+  if (!usuario || Number(usuario.token_version) !== version) {
+    throw new AppError('La sesión ya no es válida. Inicia sesión nuevamente.', 401, 'SESION_INVALIDADA');
+  }
+  if (!usuario.contrasena || !(await bcrypt.compare(contrasena, usuario.contrasena))) {
+    throw confirmacionLocalRechazada();
+  }
+  const resultado = await consultar(
+    `UPDATE tb_usuarios u SET token_version = token_version + 1,
+        codigo_recuperacion = NULL, codigo_expira = NULL
+      WHERE u.id_usuario = $1 AND u.token_version = $2 AND u.contrasena = $3
+        AND u.estado AND u.token_activacion IS NULL
+        AND EXISTS (SELECT 1 FROM tb_roles r WHERE r.id_rol = u.id_rol AND r.estado)`,
+    [idUsuario, version, usuario.contrasena]
+  );
+  if (resultado.rowCount !== 1) {
+    throw new AppError('La sesión ya no es válida. Inicia sesión nuevamente.', 401, 'SESION_INVALIDADA');
+  }
 }
 
 async function cambiarVinculoGoogle(idUsuario, version, contrasena, identidad) {
@@ -404,11 +458,17 @@ export async function obtenerUsuarioPorId(idUsuario) {
 }
 
 const CONSULTA_CORREO_DE_OTRO = `
-  SELECT 1 FROM tb_usuarios WHERE LOWER(correo) = LOWER($1) AND id_usuario <> $2
+  SELECT 1 FROM tb_usuarios WHERE LOWER(BTRIM(correo)) = LOWER(BTRIM($1)) AND id_usuario <> $2
 `;
 
 const UPDATE_PERFIL = `
-  UPDATE tb_usuarios SET correo = $1, telefono = $2 WHERE id_usuario = $3
+  UPDATE tb_usuarios
+     SET correo = $1::text, telefono = $2,
+         codigo_recuperacion = CASE WHEN correo IS DISTINCT FROM $1::text THEN NULL ELSE codigo_recuperacion END,
+         codigo_expira = CASE WHEN correo IS DISTINCT FROM $1::text THEN NULL ELSE codigo_expira END,
+         token_activacion_expira = CASE WHEN correo IS DISTINCT FROM $1::text AND token_activacion IS NOT NULL
+                                        THEN clock_timestamp() ELSE token_activacion_expira END
+   WHERE id_usuario = $3
 `;
 
 /**
@@ -424,7 +484,7 @@ export async function actualizarPerfilUsuario(idUsuario, correo, telefono) {
   }
 
   try {
-    await consultar(UPDATE_PERFIL, [correo, telefono, idUsuario]);
+    await query(UPDATE_PERFIL, [correo, telefono, idUsuario]);
   } catch (error) {
     throw mapearErrorDeBase(error);
   }
@@ -437,7 +497,7 @@ const CONSULTA_DOCUMENTO_EXISTE = `
 `;
 
 const CONSULTA_CORREO_EXISTE = `
-  SELECT 1 FROM tb_usuarios WHERE LOWER(correo) = LOWER($1)
+  SELECT 1 FROM tb_usuarios WHERE LOWER(BTRIM(correo)) = LOWER(BTRIM($1))
 `;
 
 

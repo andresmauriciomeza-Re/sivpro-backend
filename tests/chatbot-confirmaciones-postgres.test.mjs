@@ -16,7 +16,7 @@ test('PostgreSQL aislado: confirmación, concurrencia, recuperación y rollback'
   const url = new URL(process.env.DATABASE_URL);
   assert.equal(url.hostname, '127.0.0.1');
   assert.equal(url.pathname, '/sivpro_chatbot_aislado');
-  assert.equal(url.port, '55439');
+  assert.equal(url.port, process.env.SIVPRO_CHATBOT_TEST_PORT === '55449' ? '55449' : '55439');
   try {
     await pool.query(`
       CREATE TABLE tb_roles (id_rol integer PRIMARY KEY, estado boolean NOT NULL);

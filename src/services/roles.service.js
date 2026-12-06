@@ -1,6 +1,7 @@
 import AppError from '../errors/AppError.js';
 import { query, transaction } from '../config/db.js';
-import { contratoVigenteSql } from '../utils/contratacion.js';
+import { contratoAbiertoSql } from '../utils/contratacion.js';
+import { accesoEfectivoSql, obtenerPermisos } from './auth.service.js';
 
 const PRIVILEGIOS_CRUD = ['Ver', 'Crear', 'Editar', 'Eliminar'];
 const PERMISOS_EXCEL = new Set([
@@ -107,12 +108,63 @@ function validarAccesos(accesos, catalogo, privilegios) {
   return resultado;
 }
 
-async function bloquearCambiosDeRoles(client) {
-  await client.query(`
-    LOCK TABLE tb_roles, tb_roles_permiso, tb_permisos,
-      tb_usuarios, tb_empleado_roles, tb_empleado, tb_contratacion_empleado
-    IN SHARE ROW EXCLUSIVE MODE
-  `);
+// Todas las mutaciones de gobierno de acceso adquieren este bloqueo antes de leer.
+export async function bloquearGobiernoAccesos(client) {
+  await client.query('SELECT pg_advisory_xact_lock(1936287344, 3822)');
+}
+
+const clavePrivilegio = ({ modulo, nombre, privilegio }) =>
+  JSON.stringify([modulo, nombre, privilegio]);
+
+export async function autorizarGestionAccesos(client, actor, modulo, nombre, privilegio) {
+  const { rows: [cuenta] } = await client.query(
+    `SELECT u.id_rol, u.token_version
+       FROM tb_usuarios u JOIN tb_roles r ON r.id_rol = u.id_rol
+      WHERE u.id_usuario = $1 AND u.estado AND r.estado
+      FOR SHARE OF u`,
+    [actor.id]
+  );
+  if (!cuenta || Number(cuenta.token_version) !== actor.version) {
+    throw new AppError('La sesión ya no es válida. Inicia sesión nuevamente.', 401, 'SESION_INVALIDADA');
+  }
+  const permisos = await obtenerPermisos(cuenta.id_rol, actor.id, undefined, client);
+  const claves = new Set(permisos.flatMap(p => p.privilegios.map(accion =>
+    clavePrivilegio({ ...p, privilegio: accion }))));
+  if (!claves.has(clavePrivilegio({ modulo, nombre, privilegio }))) {
+    throw new AppError('No tienes permiso para realizar esta acción.', 403);
+  }
+  return claves;
+}
+
+function comprobarDelegacion(autoridad, accesos) {
+  if (accesos.some(acceso => !autoridad.has(clavePrivilegio(acceso)))) {
+    throw new AppError('La operación incluye privilegios fuera de tu autoridad.', 403, 'PRIVILEGIOS_NO_DELEGABLES');
+  }
+}
+
+export async function comprobarDelegacionRoles(client, autoridad, idsRoles) {
+  const { rows } = await client.query(
+    `SELECT DISTINCT p.modulo, p.nombre, pr.nombre AS privilegio
+       FROM tb_roles_permiso rp
+       JOIN tb_permisos p ON p.id_permiso = rp.id_permiso AND p.estado
+       JOIN tb_privilegio pr ON pr.id_privilegio = rp.id_privilegio
+      WHERE rp.id_rol = ANY($1::int[])`,
+    [idsRoles]
+  );
+  comprobarDelegacion(autoridad, rows);
+}
+
+export async function comprobarDelegacionCuenta(client, autoridad, idUsuario) {
+  const { rows } = await client.query(
+    `SELECT id_rol FROM tb_usuarios WHERE id_usuario = $1
+     UNION
+     SELECT er.id_rol FROM tb_empleado e
+     JOIN tb_contratacion_empleado ce ON ce.id_empleado = e.id_empleado AND ${contratoAbiertoSql('ce')}
+     JOIN tb_empleado_roles er ON er.id_contrato = ce.id_contrato
+     WHERE e.id_usuario = $1`,
+    [idUsuario]
+  );
+  await comprobarDelegacionRoles(client, autoridad, rows.map(r => r.id_rol));
 }
 
 async function obtenerCatalogo(client = null) {
@@ -180,40 +232,34 @@ export async function listarRoles() {
   return listarRolesCon();
 }
 
-async function contarUsuariosConAccesoTotal(client) {
+export async function medirContinuidadAdministrativa(client) {
   const { rows } = await client.query(`
-    WITH asignaciones AS (
-      SELECT u.id_usuario, u.id_rol
-      FROM tb_usuarios u JOIN tb_roles r ON r.id_rol = u.id_rol AND r.estado = TRUE
-      WHERE u.estado = TRUE
-      UNION
-      SELECT u.id_usuario, er.id_rol
-      FROM tb_usuarios u
-      JOIN tb_empleado e ON e.id_usuario = u.id_usuario AND e.estado = TRUE
-      JOIN tb_contratacion_empleado ce ON ce.id_empleado = e.id_empleado AND ${contratoVigenteSql('ce')}
-      JOIN tb_empleado_roles er ON er.id_contrato = ce.id_contrato
-      JOIN tb_roles r ON r.id_rol = er.id_rol AND r.estado = TRUE
-      WHERE u.estado = TRUE
-    ),
-    permisos_efectivos AS (
-      SELECT DISTINCT a.id_usuario, p.modulo, p.nombre AS permiso, pr.nombre AS privilegio
+    WITH ${accesoEfectivoSql({ parametroSuper: '$3' })}, accesos AS (
+      SELECT DISTINCT a.id_usuario, p.modulo || '|' || p.nombre || '|' || pr.nombre AS clave
       FROM asignaciones a
       JOIN tb_roles_permiso rp ON rp.id_rol = a.id_rol
-      JOIN tb_permisos p ON p.id_permiso = rp.id_permiso AND p.estado = TRUE
+      JOIN tb_permisos p ON p.id_permiso = rp.id_permiso AND p.estado
       JOIN tb_privilegio pr ON pr.id_privilegio = rp.id_privilegio
     )
-    SELECT COUNT(DISTINCT id_usuario)::int AS cantidad
-    FROM permisos_efectivos
-    WHERE (modulo || '|' || permiso || '|' || privilegio) = ANY($1::text[])
-    GROUP BY id_usuario
-    HAVING COUNT(DISTINCT modulo || '|' || permiso || '|' || privilegio) = $2
-  `, [PRIVILEGIOS_TOTALES, PRIVILEGIOS_TOTALES.length]);
-  return rows.length;
+    SELECT id_usuario, count(*) FILTER (WHERE clave = ANY($1::text[])) = $2 AS acceso_total,
+      bool_or(clave = 'Configuración|Usuarios|Editar') AS edita_usuarios,
+      bool_or(clave = 'Configuración|Roles|Editar') AS edita_roles
+    FROM accesos GROUP BY id_usuario
+  `, [PRIVILEGIOS_TOTALES, PRIVILEGIOS_TOTALES.length, String(process.env.SUPER_ADMIN_ID || '').trim()]);
+  return {
+    accesoTotal: rows.some(cuenta => cuenta.acceso_total),
+    editaUsuarios: rows.some(cuenta => cuenta.edita_usuarios),
+    editaRoles: rows.some(cuenta => cuenta.edita_roles),
+    administraAccesos: rows.some(cuenta => cuenta.edita_usuarios && cuenta.edita_roles),
+  };
 }
 
-async function asegurarNoEliminarUltimoAccesoTotal(client, totalAntes) {
-  if (totalAntes > 0 && await contarUsuariosConAccesoTotal(client) === 0) {
-    throw new AppError('No se puede: el sistema debe tener al menos un usuario activo con todos los permisos.', 409);
+export async function protegerContinuidadAdministrativa(client, antes) {
+  const capacidades = Object.keys(antes).filter(capacidad => antes[capacidad]);
+  if (!capacidades.length) return;
+  const despues = await medirContinuidadAdministrativa(client);
+  if (capacidades.some(capacidad => !despues[capacidad])) {
+    throw new AppError('Debe quedar una cuenta activa con capacidad administrativa.', 409, 'ULTIMO_ACCESO_ADMINISTRATIVO');
   }
 }
 
@@ -293,10 +339,12 @@ async function datosRolDesdeBody(client, body, { crear = false } = {}) {
   return { nombre, descripcion: body.descripcion.trim(), activo: body.activo, accesos };
 }
 
-export async function crearRol(body) {
+export async function crearRol(body, actor) {
   return transaction(async client => {
-    await bloquearCambiosDeRoles(client);
+    await bloquearGobiernoAccesos(client);
+    const autoridad = await autorizarGestionAccesos(client, actor, 'Configuración', 'Roles', 'Crear');
     const datos = await datosRolDesdeBody(client, body, { crear: true });
+    comprobarDelegacion(autoridad, datos.accesos);
     await validarNombreUnico(client, datos.nombre);
     const { rows: [nuevo] } = await client.query(
       'INSERT INTO tb_roles (nombre, descripcion, estado) VALUES ($1, $2, $3) RETURNING id_rol',
@@ -317,7 +365,7 @@ async function protegerRolPropio(client, idRol, idSolicitante) {
        UNION ALL
        SELECT 1
        FROM tb_empleado e
-       JOIN tb_contratacion_empleado ce ON ce.id_empleado = e.id_empleado AND ${contratoVigenteSql('ce')}
+       JOIN tb_contratacion_empleado ce ON ce.id_empleado = e.id_empleado AND ${contratoAbiertoSql('ce')}
        JOIN tb_empleado_roles er ON er.id_contrato = ce.id_contrato
        WHERE e.id_usuario = $1 AND er.id_rol = $2
      ) AS asignado`,
@@ -326,56 +374,66 @@ async function protegerRolPropio(client, idRol, idSolicitante) {
   if (resultado.asignado) throw new AppError('No puedes modificar un cargo asignado a tu cuenta.', 403);
 }
 
-export async function editarRol(idRol, body, idSolicitante) {
+export async function editarRol(idRol, body, actor) {
   idRol = validarIdRol(idRol);
   return transaction(async client => {
-    await bloquearCambiosDeRoles(client);
+    await bloquearGobiernoAccesos(client);
+    const autoridad = await autorizarGestionAccesos(client, actor, 'Configuración', 'Roles', 'Editar');
+    await comprobarDelegacionRoles(client, autoridad, [idRol]);
     const rol = await obtenerRol(client, idRol, true);
     if (esRolBase(rol.nombre)) {
       throw new AppError('Este rol base no se puede editar', 403);
     }
-    await protegerRolPropio(client, idRol, idSolicitante);
+    await protegerRolPropio(client, idRol, actor.id);
     if (!rol.estado) throw new AppError('Activa el rol antes de editarlo.', 409);
     const datos = await datosRolDesdeBody(client, body);
+    comprobarDelegacion(autoridad, datos.accesos);
     if (!datos.activo) {
       throw new AppError('Desactiva el rol desde su acción de estado.', 400);
     }
     await validarNombreUnico(client, datos.nombre, idRol);
     await validarNoQuitarPermisosAdministrador(client, rol, datos.accesos);
-    const totalAntes = await contarUsuariosConAccesoTotal(client);
+    const totalAntes = await medirContinuidadAdministrativa(client);
     await client.query(
       'UPDATE tb_roles SET nombre = $1, descripcion = $2, estado = $3 WHERE id_rol = $4',
       [datos.nombre, datos.descripcion, datos.activo, idRol],
     );
     await reemplazarRelaciones(client, idRol, datos.accesos);
-    await asegurarNoEliminarUltimoAccesoTotal(client, totalAntes);
+    await protegerContinuidadAdministrativa(client, totalAntes);
     const roles = await listarRolesCon(client);
     return roles.find(item => item.id === String(idRol));
   });
 }
 
-export async function cambiarEstadoRol(idRol, estado, idSolicitante) {
+export async function cambiarEstadoRol(idRol, estado, actor) {
   idRol = validarIdRol(idRol);
   if (typeof estado !== 'boolean') throw new AppError('El estado debe ser activo o inactivo.', 400);
   return transaction(async client => {
-    await bloquearCambiosDeRoles(client);
+    await bloquearGobiernoAccesos(client);
+    const autoridad = await autorizarGestionAccesos(client, actor, 'Configuración', 'Roles', 'Editar');
+    await comprobarDelegacionRoles(client, autoridad, [idRol]);
     const rol = await obtenerRol(client, idRol, true);
-    await protegerRolPropio(client, idRol, idSolicitante);
+    await protegerRolPropio(client, idRol, actor.id);
     if (esRolBase(rol.nombre) && !estado) throw new AppError('No se puede desactivar un rol base.', 403);
-    const totalAntes = await contarUsuariosConAccesoTotal(client);
+    const totalAntes = await medirContinuidadAdministrativa(client);
     await client.query('UPDATE tb_roles SET estado = $1 WHERE id_rol = $2', [estado, idRol]);
-    await asegurarNoEliminarUltimoAccesoTotal(client, totalAntes);
+    if (!estado && rol.estado) {
+      await client.query('UPDATE tb_usuarios SET token_version = token_version + 1 WHERE id_rol = $1', [idRol]);
+    }
+    await protegerContinuidadAdministrativa(client, totalAntes);
     const roles = await listarRolesCon(client);
     return roles.find(item => item.id === String(idRol));
   });
 }
 
-export async function eliminarRol(idRol, idSolicitante) {
+export async function eliminarRol(idRol, actor) {
   idRol = validarIdRol(idRol);
   return transaction(async client => {
-    await bloquearCambiosDeRoles(client);
+    await bloquearGobiernoAccesos(client);
+    const autoridad = await autorizarGestionAccesos(client, actor, 'Configuración', 'Roles', 'Eliminar');
+    await comprobarDelegacionRoles(client, autoridad, [idRol]);
     const rol = await obtenerRol(client, idRol, true);
-    await protegerRolPropio(client, idRol, idSolicitante);
+    await protegerRolPropio(client, idRol, actor.id);
     if (esRolBase(rol.nombre)) throw new AppError('No se puede eliminar un rol base.', 403);
     if (!rol.estado) throw new AppError('Activa el rol antes de eliminarlo.', 409);
     const asignados = await client.query(`
@@ -391,10 +449,10 @@ export async function eliminarRol(idRol, idSolicitante) {
     if (Number(asignados.rows[0]?.cantidad ?? 0) > 0) {
       throw new AppError(`No se puede eliminar el rol porque tiene ${asignados.rows[0].cantidad} usuario(s) asignado(s).`, 409);
     }
-    const totalAntes = await contarUsuariosConAccesoTotal(client);
+    const totalAntes = await medirContinuidadAdministrativa(client);
     await client.query('DELETE FROM tb_roles_permiso WHERE id_rol = $1', [idRol]);
     await client.query('DELETE FROM tb_roles WHERE id_rol = $1', [idRol]);
-    await asegurarNoEliminarUltimoAccesoTotal(client, totalAntes);
+    await protegerContinuidadAdministrativa(client, totalAntes);
     return { mensaje: 'Rol eliminado correctamente.' };
   });
 }

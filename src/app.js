@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import express from 'express';
 import cors from 'cors';
 import AppError from './errors/AppError.js';
@@ -23,7 +24,7 @@ import parametrosCostosRouter from './routes/parametrosCostos.routes.js';
 import eventosRouter from './routes/eventos.routes.js';
 import chatbotRouter from './routes/chatbot.routes.js';
 import { limitarTiempoChatbot } from './controllers/chatbot.controller.js';
-import { emitirCambio } from './services/eventos.service.js';
+import { emitirCambios } from './services/eventos.service.js';
 
 const app = express();
 
@@ -54,6 +55,10 @@ app.post(['/api/chatbot/consulta', '/api/chatbot/pedidos/propuestas'], limitarTi
 app.all('/api/chatbot/conversaciones/:conversationId/propuestas/:id/confirmacion', limitarTiempoChatbot);
 app.delete('/api/chatbot/conversaciones/:conversationId/propuestas/:id', limitarTiempoChatbot);
 app.get('/api/chatbot/reportes/:id', limitarTiempoChatbot);
+app.use((req, res, next) => {
+  res.setHeader('X-Request-Id', randomUUID());
+  next();
+});
 app.use(express.json());
 
 // Avisos en tiempo real: primer segmento de la ruta -> recurso anunciado. Lo que
@@ -87,7 +92,9 @@ app.use('/api', (req, res, next) => {
     const cambio = recursoModificado(req.path);
     if (cambio) {
       res.on('finish', () => {
-        if (res.statusCode >= 200 && res.statusCode < 300) emitirCambio(cambio.recurso, cambio.id);
+        if (res.statusCode < 200 || res.statusCode >= 300) return;
+        const ventas = res.locals?.ventasParaEventos;
+        emitirCambios(ventas?.length ? ventas.map(id => ({ recurso: 'ventas', id })) : [cambio]);
       });
     }
   }
@@ -130,6 +137,12 @@ app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);
 
   if (err instanceof AppError) {
+    if (err.statusCode >= 500 && req.path.startsWith('/api/auth/')) {
+      console.error('Servicio de autenticación no disponible', {
+        requestId: res.getHeader('X-Request-Id'),
+        codigo: /^[A-Z][A-Z0-9_]{2,47}$/.test(err.code ?? '') ? err.code : 'AUTENTICACION_NO_DISPONIBLE',
+      });
+    }
     return res.status(err.statusCode).json({
       error: {
         message: err.message,
@@ -165,7 +178,10 @@ app.use((err, req, res, next) => {
     });
   }
 
-  console.error(err);
+  console.error('Error interno del servidor', {
+    requestId: res.getHeader('X-Request-Id'),
+    codigo: /^[0-9A-Z]{5}$/.test(err?.code ?? '') ? err.code : 'ERROR_INTERNO',
+  });
   res.status(500).json({
     error: {
       message: 'Error interno del servidor.',
