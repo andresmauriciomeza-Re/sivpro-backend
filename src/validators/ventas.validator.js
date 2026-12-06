@@ -1,5 +1,6 @@
 import { validarMinutosPreparacionPedido } from './ordenesProduccion.validator.js';
 import AppError from '../errors/AppError.js';
+import { normalizarReferenciaComprobante } from './file.validator.js';
 
 export const TIPOS_PAGO = Object.freeze(['Nequi', 'Bancolombia', 'Efectivo']);
 
@@ -151,10 +152,7 @@ export function validarVerificacion(body) {
   return { accion };
 }
 
-/** Anulación desde el listado del panel: motivo obligatorio (los tres fijos
-    o "Otro: <texto>") y comprobante de la devolución OPCIONAL (la subida a
-    Cloudinary la hace el frontend; aquí sólo se controla el largo de la
-    columna tb_venta.comprobante_anulacion, varchar 500). */
+/** La anulación admite un comprobante privado opcional del reembolso. */
 export function validarAnulacion(body) {
   const motivo = validarMotivoAnulacion(body?.motivo);
   const comprobante = body?.comprobante == null || body.comprobante === ''
@@ -164,17 +162,19 @@ export function validarAnulacion(body) {
 }
 
 function referenciaComprobante(valor, maximo) {
-  const referencia = texto(valor, 'comprobante', maximo);
-  let destino;
-  try {
-    destino = new URL(referencia);
-  } catch {
-    throw new AppError('El comprobante debe tener una URL HTTPS válida.', 400);
-  }
-  if (destino.protocol !== 'https:' || destino.username || destino.password) {
-    throw new AppError('El comprobante debe tener una URL HTTPS válida.', 400);
+  const referencia = normalizarReferenciaComprobante(texto(valor, 'comprobante', maximo));
+  if (!referencia) {
+    throw new AppError('Usa la referencia devuelta por la carga de comprobantes.', 400, 'COMPROBANTE_REFERENCIA_INVALIDA');
   }
   return referencia;
+}
+
+export function validarClaveIdempotencia(clave) {
+  if (clave === undefined) return null;
+  if (typeof clave !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(clave)) {
+    throw new AppError('La clave de idempotencia no es válida.', 400, 'IDEMPOTENCIA_CLAVE_INVALIDA');
+  }
+  return clave;
 }
 
 export function validarComprobante(body) {

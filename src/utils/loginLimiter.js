@@ -87,6 +87,8 @@ export const limitarCambiosGoogle = crearLimiteAutenticacion(20, req => req.ip);
 export const limitarConfirmacionGoogle = crearLimiteAutenticacion(8, req => String(req.usuario.id));
 export const limitarRevocacionSesionesIp = crearLimiteAutenticacion(20, req => req.ip);
 export const limitarRevocacionSesionesCuenta = crearLimiteAutenticacion(8, req => String(req.usuario.id));
+export const limitarSolicitudCambioCorreoIp = crearLimiteAutenticacion(20, req => req.ip);
+export const limitarSolicitudCambioCorreoCuenta = crearLimiteAutenticacion(5, req => String(req.usuario.id));
 
 // ── Actualización de perfil (PUT /auth/perfil) ─────────────────────────
 // Mismo estilo que las demás rutas de auth: cuenta cada intento (no solo los

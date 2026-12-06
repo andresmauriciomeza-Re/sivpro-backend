@@ -18,6 +18,36 @@ export const ALLOWED_FOLDERS = [
 
 export const DEFAULT_FOLDER = 'otros';
 
+export function idReferenciaComprobante(valor) {
+  return typeof valor === 'string' && valor.length === 54
+    ? /^\/api\/comprobantes\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.exec(valor)?.[1] ?? null
+    : null;
+}
+
+export function origenPublicoComprobantes() {
+  const configurado = process.env.PUBLIC_API_ORIGIN?.trim();
+  if (!configurado) return '';
+  let url;
+  try {
+    url = new URL(configurado);
+  } catch {
+    throw new AppError('El origen público de comprobantes no está configurado correctamente.', 503, 'COMPROBANTES_ORIGEN_INVALIDO');
+  }
+  if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    throw new AppError('El origen público de comprobantes no está configurado correctamente.', 503, 'COMPROBANTES_ORIGEN_INVALIDO');
+  }
+  return url.origin;
+}
+
+export function normalizarReferenciaComprobante(valor) {
+  if (idReferenciaComprobante(valor)) return valor;
+  const origen = origenPublicoComprobantes();
+  const prefijo = origen + '/api/comprobantes/';
+  if (!origen || typeof valor !== 'string' || !valor.startsWith(prefijo)) return null;
+  const ruta = valor.slice(origen.length);
+  return idReferenciaComprobante(ruta) ? ruta : null;
+}
+
 export function fileFilter(req, file, cb) {
   if (!ALLOWED_MIME_TYPES.includes(file.mimetype)) {
     return cb(
