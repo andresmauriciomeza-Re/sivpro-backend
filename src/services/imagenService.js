@@ -13,10 +13,8 @@ export function subirImagen(buffer, carpeta = 'sivpro/productos', mimetype) {
       },
       (error, result) => {
         if (error) {
-          console.error('Cloudinary upload error:', {
-            http_code: error.http_code,
-            message: error.message,
-            name: error.name,
+          console.error('Falló la subida a Cloudinary', {
+            estadoProveedor: Number.isInteger(error.http_code) ? error.http_code : undefined,
           });
           return reject(
             new AppError('No se pudo subir el archivo a Cloudinary.', 502)

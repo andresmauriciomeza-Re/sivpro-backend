@@ -24,7 +24,8 @@ import responderConFaltantes from '../utils/responderConFaltantes.js';
 
 export async function listarOrdenesProduccionController(req, res, next) {
   try {
-    res.json(await listarOrdenesProduccion(validarFiltrosOrdenesProduccion(req.query)));
+    const avanzar = req.app.locals.lecturasOperativasSinAvance !== true;
+    res.json(await listarOrdenesProduccion(validarFiltrosOrdenesProduccion(req.query), { avanzar }));
   } catch (error) {
     next(error);
   }
@@ -32,7 +33,8 @@ export async function listarOrdenesProduccionController(req, res, next) {
 
 export async function obtenerOrdenProduccionController(req, res, next) {
   try {
-    res.json(await obtenerOrdenProduccion(validarIdOrdenProduccion(req.params.id)));
+    const avanzar = req.app.locals.lecturasOperativasSinAvance !== true;
+    res.json(await obtenerOrdenProduccion(validarIdOrdenProduccion(req.params.id), { avanzar }));
   } catch (error) {
     next(error);
   }

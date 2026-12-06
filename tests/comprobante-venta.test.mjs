@@ -100,3 +100,53 @@ test('las rutas protegen el PDF, el correo y el borrado de clientes', async (t) 
   assert.equal((await fetch(`${base}/ventas/48/tirilla/correo`, { method: 'POST', headers })).status, 403);
   assert.equal((await fetch(`${base}/clientes/20`, { method: 'DELETE', headers })).status, 403);
 });
+
+test('solo el titular y el personal con lectura reciben las referencias de pago por HTTP', async t => {
+  const secretoAnterior = process.env.JWT_SECRET;
+  const secreto = 'solo-fixture-consulta-pagos';
+  process.env.JWT_SECRET = secreto;
+  const referencia = 'https://res.cloudinary.com/prueba/image/upload/comprobante.png';
+  const consultas = [];
+
+  t.mock.method(pool, 'query', async (sql, params) => {
+    if (sql.includes('u.token_version')) {
+      const esPersonal = Number(params[0]) >= 23;
+      return { rows: [{ id_usuario: params[0], id_rol: esPersonal ? 1 : 3, estado: true,
+        rol_estado: true, rol: esPersonal ? 'Personal' : 'Cliente', token_version: 0 }] };
+    }
+    if (sql.includes('AS es_empleado')) return { rows: [{ id_rol: params[0], activo: true }] };
+    if (sql.includes('FROM tb_roles_permiso rp')) {
+      return { rows: params[0] === 1 ? [{ modulo: 'Ventas', permiso: 'Ventas', privilegio: 'Ver' }] : [] };
+    }
+    if (sql.includes('FROM tb_empleado e')) return { rows: [] };
+    assert.match(sql, /c\.id_cliente = v\.id_cliente AND c\.id_usuario::text = \$2/);
+    consultas.push(params);
+    if (params[1] !== null && params[1] !== '21') return { rows: [] };
+    return { rows: [{ total: 30000, recibido: 0, en_revision: 30000, falta: 30000, saldo_a_favor: 0,
+      pagos: [{ id_pago: 9, comprobante: referencia }] }] };
+  });
+
+  const servidor = app.listen(0, '127.0.0.1');
+  await new Promise(resolve => servidor.once('listening', resolve));
+  t.after(() => {
+    servidor.closeAllConnections();
+    servidor.close();
+    if (secretoAnterior === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = secretoAnterior;
+  });
+  const base = `http://127.0.0.1:${servidor.address().port}/api/ventas`;
+  const pagos = (ruta, id) => {
+    const firmado = jwt.sign({ sub: id, tv: 0 }, secreto, { algorithm: 'HS256', expiresIn: '2m' });
+    return fetch(base + ruta, { headers: { authorization: 'Bearer ' + firmado } });
+  };
+  const propia = await pagos('/mias/48/pagos', '21');
+  assert.equal(propia.status, 200);
+  assert.equal(propia.headers.get('cache-control'), 'private, no-store');
+  assert.equal((await propia.json()).pagos[0].comprobante, referencia);
+  assert.equal((await pagos('/mias/48/pagos', '22')).status, 404);
+  assert.equal((await pagos('/48/pagos', '22')).status, 403);
+  const personal = await pagos('/48/pagos', '23');
+  assert.equal(personal.status, 200);
+  assert.equal((await personal.json()).pagos[0].comprobante, referencia);
+  assert.deepEqual(consultas, [[48, '21'], [48, '22'], [48, null]]);
+});

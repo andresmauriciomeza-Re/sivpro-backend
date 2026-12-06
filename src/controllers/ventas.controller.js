@@ -36,6 +36,7 @@ export async function crearVentaClienteController(req, res, next) {
   try {
     const entrada = validarCrearVenta(req.body);
     const venta = await crearVentaCliente(req.usuario.id, entrada);
+    res.locals.ventasParaEventos = [venta.id_venta];
     res.status(201).json(venta);
   } catch (error) { next(error); }
 }
@@ -45,28 +46,32 @@ export async function crearVentaPanelController(req, res, next) {
     const cliente = validarClientePanel(req.body);
     const entrada = validarCrearVenta(req.body, { panel: true });
     const venta = await crearVentaPanel(cliente, entrada);
+    res.locals.ventasParaEventos = [venta.id_venta];
     res.status(201).json(venta);
   } catch (error) { next(error); }
 }
 
 export async function listarMisVentasController(req, res, next) {
   try {
-    res.json(await listarVentas({ idUsuario: req.usuario.id }));
+    const avanzar = req.app.locals.lecturasOperativasSinAvance !== true;
+    res.json(await listarVentas({ idUsuario: req.usuario.id }, { avanzar }));
   } catch (error) { next(error); }
 }
 
 export async function listarVentasController(req, res, next) {
   try {
-    res.json(await listarVentas());
+    const avanzar = req.app.locals.lecturasOperativasSinAvance !== true;
+    res.json(await listarVentas({}, { avanzar }));
   } catch (error) { next(error); }
 }
 
 export async function obtenerVentaController(req, res, next) {
   try {
+    const avanzar = req.app.locals.lecturasOperativasSinAvance !== true;
     const ventas = await listarVentas({
       idVenta: idNumerico(req.params.id),
       incluirComprobantes: true,
-    });
+    }, { avanzar });
     if (!ventas[0]) throw new AppError('Venta no encontrada.', 404);
     res.json(ventas[0]);
   } catch (error) { next(error); }
@@ -74,7 +79,8 @@ export async function obtenerVentaController(req, res, next) {
 
 export async function obtenerMiVentaController(req, res, next) {
   try {
-    res.json(await obtenerVentaCliente(req.usuario.id, idNumerico(req.params.id)));
+    const avanzar = req.app.locals.lecturasOperativasSinAvance !== true;
+    res.json(await obtenerVentaCliente(req.usuario.id, idNumerico(req.params.id), { avanzar }));
   } catch (error) { next(error); }
 }
 
@@ -171,6 +177,7 @@ export async function marcarDevolucionController(req, res, next) {
 export async function resolverDevolucionController(req, res, next) {
   try {
     const resultado = await resolverDevolucion(idNumerico(req.params.id), req.body);
+    res.locals.ventasParaEventos = [resultado.id_venta, resultado.id_venta_reemplazo].filter(id => id != null);
     res.json(resultado);
   } catch (error) { next(error); }
 }

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { test } from 'node:test';
 import bcrypt from 'bcryptjs';
 import { Auth } from 'firebase-admin/auth';
 import jwt from 'jsonwebtoken';
+import nodemailer from 'nodemailer';
 import app from '../src/app.js';
 import { pool } from '../src/config/db.js';
 
@@ -11,11 +12,12 @@ const proyecto = 'sivpro-77efe';
 const claveLocal = 'ClaveLocalDePrueba1';
 const secretoPruebas = 'firma-local-solo-pruebas-google';
 const roles = new Map([[1, 'Administrador'], [2, 'Empleado'], [3, 'Cliente'], [4, 'Cocina']]);
-const permiso = { modulo: 'Producción', permiso: 'Orden de Producción', privilegio: 'Ver' };
+const permiso = { modulo: 'Producción', permiso: 'Categoría de Producto', privilegio: 'Ver' };
 const permisoAdmin = { modulo: 'Configuración', permiso: 'Roles', privilegio: 'Ver' };
 
 test('Google Sign-In por HTTP con Firebase y PostgreSQL simulados', async t => {
   const variables = {
+    MAIL_PROVIDER: 'smtp', MAIL_USER: 'pruebas@example.test', MAIL_PASS: 'prueba',
     JWT_SECRET: secretoPruebas, JWT_EXPIRES_IN: '8h', SUPER_ADMIN_ID: '99999999',
     FIREBASE_PROJECT_ID: proyecto, GOOGLE_APPLICATION_CREDENTIALS: undefined,
     GOOGLE_SIGN_IN_ENABLED: 'true', FIREBASE_AUTH_EMULATOR_HOST: undefined,
@@ -33,6 +35,16 @@ test('Google Sign-In por HTTP con Firebase y PostgreSQL simulados', async t => {
   const usuarios = new Map();
   const tokens = new Map();
   const bloqueos = new Map();
+  const correos = [];
+  const buzon = new EventEmitter();
+  t.mock.method(nodemailer, 'createTransport', () => ({
+    async sendMail(mensaje) {
+      correos.push(mensaje);
+      const codigo = mensaje.text?.match(/es (\d{6})\./)?.[1];
+      if (codigo) buzon.emit('recuperacion', codigo);
+      return { messageId: 'prueba', accepted: [mensaje.to] };
+    },
+  }));
   const hash = await bcrypt.hash(claveLocal, 4);
   let secuencia = 0;
   let ip = 0;
@@ -50,6 +62,7 @@ test('Google Sign-In por HTTP con Firebase y PostgreSQL simulados', async t => {
       contrasena: hash, id_rol: idRol, rol: roles.get(idRol), estado: true,
       rol_estado: true, token_activacion: null, token_version: 0,
       firebase_uid: null, google_subject: null, ficha: idRol === 2, vigente: true,
+      fichaActiva: true, cargoActivo: true, permisoCargoActivo: true,
       ...datos,
     };
     usuarios.set(cuenta.id_usuario, cuenta);
@@ -87,8 +100,10 @@ test('Google Sign-In por HTTP con Firebase y PostgreSQL simulados', async t => {
   function ejecutar(sql, args = []) {
     const consulta = sql.replace(/\s+/g, ' ').trim();
     if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(consulta)) return { rows: [] };
-    const [primero, segundo, tercero] = args;
+    const [primero, segundo, tercero, cuarto, quinto] = args;
     const cuenta = usuarios.get(primero);
+    const porCorreo = correo => [...usuarios.values()].find(u => u.correo?.trim().toLowerCase() === correo.trim().toLowerCase());
+    const cargoVigente = u => u.ficha && u.fichaActiva && u.vigente && u.cargoActivo;
     const fila = datos => ({ rows: datos ? [{ ...datos }] : [] });
     const filaPerfil = datos => {
       if (!datos) return fila(null);
@@ -103,7 +118,7 @@ test('Google Sign-In por HTTP con Firebase y PostgreSQL simulados', async t => {
     if (consulta.includes("AS tiene_ficha")) {
       const trabajador = usuarios.get(segundo);
       return fila({ id_rol: primero, nombre: roles.get(primero), es_empleado: primero === 2,
-        tiene_ficha: trabajador.ficha, activo: trabajador.vigente });
+        tiene_ficha: trabajador.ficha, activo: trabajador.fichaActiva && trabajador.vigente });
     }
     if (consulta.includes("LOWER(TRIM(nombre)) = 'cliente'")) {
       return fila({ id_rol: 3, nombre: 'Cliente' });
@@ -112,13 +127,54 @@ test('Google Sign-In por HTTP con Firebase y PostgreSQL simulados', async t => {
       return fila({ id_rol: primero, nombre: roles.get(primero) });
     }
     if (consulta.includes('SELECT DISTINCT r.id_rol, r.nombre')) {
-      return fila(cuenta.ficha && cuenta.vigente ? { id_rol: 4, nombre: 'Cocina' } : null);
+      return fila(cargoVigente(cuenta) ? { id_rol: 4, nombre: 'Cocina' } : null);
     }
     if (consulta.includes('SELECT p.modulo, p.nombre AS permiso')) {
       const datos = consulta.includes('FROM tb_empleado e')
-        ? (cuenta.ficha && cuenta.vigente ? permiso : null)
+        ? (cargoVigente(cuenta) && cuenta.permisoCargoActivo ? permiso : null)
         : ({ 1: permisoAdmin, 4: permiso }[primero]);
       return fila(datos);
+    }
+    if (consulta.includes('COUNT(DISTINCT asignados.id_usuario)') ||
+        consulta.startsWith('SELECT rp.id_rol, p.modulo') ||
+        consulta.includes('FROM tb_categoria_productos c')) return fila(null);
+    if (consulta.startsWith('SELECT 1 FROM tb_usuarios WHERE id_usuario')) return fila(cuenta);
+    if (consulta.startsWith('SELECT 1 FROM tb_usuarios WHERE LOWER(BTRIM(correo))')) {
+      const encontrada = porCorreo(primero);
+      return fila(encontrada?.id_usuario === segundo ? null : encontrada);
+    }
+    if (consulta === "SELECT id_rol FROM tb_roles WHERE nombre = 'Cliente'") return fila({ id_rol: 3 });
+    if (consulta.startsWith('INSERT INTO tb_usuarios')) {
+      const [id, tipoDocumento, nombre, correo, contrasena, telefono, idRol, activacion] = args;
+      return fila(usuario(idRol, { id_usuario: id, tipo_documento: tipoDocumento, nombre,
+        correo, contrasena, telefono, token_activacion: activacion }));
+    }
+    if (consulta.startsWith('INSERT INTO tb_cliente')) return fila(null);
+    if (consulta.startsWith('UPDATE tb_usuarios u SET token_activacion = NULL')) {
+      const activa = [...usuarios.values()].find(u => u.token_activacion === primero);
+      if (activa) activa.token_activacion = null;
+      return fila(activa);
+    }
+    if (consulta.startsWith('SELECT id_usuario FROM tb_usuarios WHERE')) return fila(cuenta);
+    if (consulta.startsWith('SELECT u.id_usuario, u.correo, u.codigo_recuperacion')) {
+      const candidata = porCorreo(primero);
+      const elegible = candidata?.estado && candidata.rol_estado && candidata.contrasena && !candidata.token_activacion;
+      const exigeCodigo = consulta.includes('u.codigo_expira > clock_timestamp()');
+      return fila(elegible && (!exigeCodigo || candidata.codigo_recuperacion)
+        ? { codigo_recuperacion: null, ...candidata } : null);
+    }
+    if (consulta.startsWith('UPDATE tb_usuarios u SET codigo_recuperacion = $1')) {
+      const candidata = usuarios.get(segundo);
+      candidata.codigo_recuperacion = primero;
+      return fila(candidata);
+    }
+    if (consulta.startsWith('UPDATE tb_usuarios u SET contrasena = $1')) {
+      const candidata = usuarios.get(segundo);
+      if (candidata?.codigo_recuperacion !== tercero || candidata.correo !== cuarto ||
+          candidata.token_version !== quinto || !candidata.estado) return fila(null);
+      Object.assign(candidata, { contrasena: primero, codigo_recuperacion: null,
+        token_version: candidata.token_version + 1 });
+      return fila(candidata);
     }
     if (consulta.startsWith('UPDATE tb_usuarios SET firebase_uid')) {
       escrituras += 1;
@@ -143,8 +199,8 @@ test('Google Sign-In por HTTP con Firebase y PostgreSQL simulados', async t => {
     if (consulta.includes('WHERE u.firebase_uid = $1 AND u.google_subject = $2')) {
       return filaPerfil([...usuarios.values()].find(u => u.firebase_uid === primero && u.google_subject === segundo));
     }
-    if (consulta.includes('WHERE LOWER(u.correo) = LOWER($1)')) {
-      return filaPerfil([...usuarios.values()].find(u => u.correo.toLowerCase() === primero.toLowerCase()));
+    if (consulta.includes('WHERE LOWER(BTRIM(u.correo)) = LOWER(BTRIM($1))')) {
+      return filaPerfil(porCorreo(primero));
     }
     if (consulta.includes('WHERE u.id_usuario = $1')) {
       return consulta.includes('AS google_vinculado') ? filaPerfil(cuenta) : fila(cuenta);
@@ -265,10 +321,11 @@ test('Google Sign-In por HTTP con Firebase y PostgreSQL simulados', async t => {
     }
   });
 
-  for (const idRol of [1, 2, 3]) {
-    await t.test('vincula e inicia sesión como ' + roles.get(idRol) + ' con permisos locales', async () => {
+  for (const [idRol, superAdmin] of [[1, false], [1, true], [2, false], [3, false]]) {
+    const etiqueta = superAdmin ? 'super administrador' : roles.get(idRol);
+    await t.test('completa el ciclo de Google como ' + etiqueta + ' con permisos locales', async () => {
       const http = clienteHttp();
-      const cuenta = usuario(idRol, idRol === 1 ? { id_usuario: '99999999' } : {});
+      const cuenta = usuario(idRol, superAdmin ? { id_usuario: '99999999' } : {});
       const firebase = tokenGoogle(cuenta, { rol: 'Administrador', esSuperAdmin: true });
       const tradicional = await login(http, cuenta);
       assert.equal(tradicional.usuario.googleVinculado, false);
@@ -280,9 +337,10 @@ test('Google Sign-In por HTTP con Firebase y PostgreSQL simulados', async t => {
       const perfilTrasVincular = await http('/auth/me', { method: 'GET', token: tradicional.token });
       assert.equal(perfilTrasVincular.status, 200);
       assert.equal(perfilTrasVincular.body.googleVinculado, true);
-      // El correo puede cambiar después de vincular. La identidad queda fijada por los dos IDs.
+      // El vínculo persiste, pero no habilita un correo verificado que discrepa del registrado.
       cuenta.correo = 'nuevo' + cuenta.id_usuario + '@example.test';
-      const google = await http('/auth/google', { token: firebase });
+      verificarError(await http('/auth/google', { token: firebase }), 403, 'ACCESO_GOOGLE_NO_HABILITADO');
+      const google = await http('/auth/google', { token: tokenGoogle(cuenta) });
       assert.equal(google.status, 200);
       assert.equal(google.cache, 'no-store');
       assert.deepEqual(google.body.usuario, { ...tradicional.usuario, correo: cuenta.correo, googleVinculado: true });
@@ -295,12 +353,23 @@ test('Google Sign-In por HTTP con Firebase y PostgreSQL simulados', async t => {
       assert.equal(claims.origen, 'google');
       assert.equal(claims.sub, cuenta.id_usuario);
       assert.equal(claims.rol, roles.get(idRol));
-      assert.equal(google.body.usuario.esSuperAdmin, idRol === 1);
+      assert.equal(google.body.usuario.esSuperAdmin, superAdmin);
       if (idRol === 2) assert.deepEqual(google.body.usuario.roles.map(rol => rol.nombre), ['Empleado', 'Cocina']);
-      if (idRol === 3) assert.equal((await http('/roles', { method: 'GET', token: google.body.token })).status, 403);
+      assert.equal((await http('/roles', { method: 'GET', token: google.body.token })).status, idRol === 1 ? 200 : 403);
       const perfil = await http('/auth/me', { method: 'GET', token: google.body.token });
       assert.deepEqual(perfil.body, google.body.usuario);
       verificarError(await vincular(http, google.body.token, firebase), 403, 'SESION_TRADICIONAL_REQUERIDA');
+      const desvincular = contrasena => http('/auth/google/desvincular', { token: google.body.token, body: { contrasena } });
+      verificarError(await desvincular('incorrecta'), 403, 'CONFIRMACION_LOCAL_RECHAZADA');
+      assert.equal((await desvincular(claveLocal)).status, 204);
+      assert.deepEqual([cuenta.firebase_uid, cuenta.google_subject, cuenta.token_version], [null, null, 1]);
+      for (const token of [tradicional.token, google.body.token]) {
+        verificarError(await http('/auth/me', { method: 'GET', token }), 401, 'SESION_INVALIDADA');
+      }
+      verificarError(await http('/auth/google', { token: firebase }), 403, 'ACCESO_GOOGLE_NO_HABILITADO');
+      const nueva = await login(http, cuenta);
+      assert.equal(jwt.verify(nueva.token, secretoPruebas).tv, 1);
+      assert.deepEqual(nueva.usuario, { ...tradicional.usuario, correo: cuenta.correo });
     });
   }
 
@@ -381,31 +450,111 @@ test('Google Sign-In por HTTP con Firebase y PostgreSQL simulados', async t => {
     assert.deepEqual(resultado.body.usuario.permisos, []);
   });
 
-  await t.test('desvincula con contraseña y revoca JWT de Google y de contraseña', async () => {
+  await t.test('las sesiones de personal reflejan permisos, cargos y estado vigentes', async () => {
     const http = clienteHttp();
-    const cuenta = usuario();
-    const firebase = vinculoExistente(cuenta);
-    const tradicional = await login(http, cuenta);
+    const empleado = usuario(2);
+    const firebase = vinculoExistente(empleado);
     const google = await http('/auth/google', { token: firebase });
     assert.equal(google.status, 200);
+    const token = google.body.token;
+    const get = ruta => http(ruta, { token, method: 'GET' });
+    assert.deepEqual(google.body.usuario.permisos, [
+      { modulo: permiso.modulo, nombre: permiso.permiso, privilegios: ['Ver'] },
+    ]);
+    assert.equal((await get('/categorias-productos/gestion')).status, 200);
+    assert.equal((await get('/roles')).status, 403);
+    assert.equal((await http('/roles/1', { method: 'PUT', token, body: { estado: true } })).status, 403);
 
-    verificarError(await http('/auth/google/desvincular', {
-      token: google.body.token, body: { contrasena: 'incorrecta' },
-    }), 403, 'CONFIRMACION_LOCAL_RECHAZADA');
-    assert.equal(cuenta.token_version, 0);
-    const resultado = await http('/auth/google/desvincular', {
-      token: google.body.token, body: { contrasena: claveLocal },
-    });
-    assert.equal(resultado.status, 204);
-    assert.deepEqual([cuenta.firebase_uid, cuenta.google_subject, cuenta.token_version], [null, null, 1]);
-    for (const token of [tradicional.token, google.body.token]) {
-      verificarError(await http('/auth/me', { method: 'GET', token }), 401, 'SESION_INVALIDADA');
+    empleado.permisoCargoActivo = false;
+    assert.deepEqual((await get('/auth/me')).body.permisos, []);
+    assert.equal((await get('/categorias-productos/gestion')).status, 403);
+    assert.equal((await http('/auth/google', { token: firebase })).status, 200);
+
+    empleado.permisoCargoActivo = true;
+    empleado.cargoActivo = false;
+    assert.deepEqual((await get('/auth/me')).body.roles.map(rol => rol.nombre), ['Empleado']);
+    assert.equal((await get('/categorias-productos/gestion')).status, 403);
+
+    empleado.cargoActivo = true;
+    for (const campo of ['vigente', 'fichaActiva']) {
+      empleado[campo] = false;
+      const perfil = await get('/auth/me');
+      assert.equal(perfil.body.rol, 'Cliente');
+      assert.deepEqual(perfil.body.permisos, []);
+      assert.equal((await get('/categorias-productos/gestion')).status, 403);
+      const nuevoLogin = await http('/auth/google', { token: firebase });
+      assert.equal(nuevoLogin.body.usuario.rol, 'Cliente');
+      assert.equal(empleado.id_rol, 2);
+      empleado[campo] = true;
     }
-    verificarError(await http('/auth/google', { token: firebase }), 403, 'ACCESO_GOOGLE_NO_HABILITADO');
-    const nueva = await login(http, cuenta);
-    assert.equal(jwt.verify(nueva.token, secretoPruebas).tv, 1);
-    assert.equal(nueva.usuario.googleVinculado, false);
-    assert.equal((await http('/auth/me', { method: 'GET', token: nueva.token })).body.googleVinculado, false);
+
+    for (const campo of ['estado', 'rol_estado']) {
+      empleado[campo] = false;
+      verificarError(await get('/auth/me'), 401, 'SESION_INVALIDADA');
+      verificarError(await http('/auth/google', { token: firebase }), 403, 'ACCESO_GOOGLE_NO_HABILITADO');
+      empleado[campo] = true;
+    }
+  });
+
+  await t.test('JWT vencido y campos de otra cuenta se rechazan en las rutas de vínculo', async () => {
+    const http = clienteHttp();
+    const cuenta = usuario(1);
+    const otra = usuario(2);
+    const firebase = tokenGoogle(otra);
+    const { token } = await login(http, cuenta);
+    const expirado = jwt.sign({ sub: cuenta.id_usuario, tv: 0 }, secretoPruebas, { expiresIn: -1 });
+    verificarError(await vincular(http, expirado, firebase), 401, 'TOKEN_EXPIRADO');
+    verificarError(await vincular(http, token, firebase), 403, 'ACCESO_GOOGLE_NO_HABILITADO');
+    verificarError(await http('/auth/google/vincular', {
+      token, body: { contrasena: claveLocal, firebaseIdToken: firebase, idUsuario: otra.id_usuario },
+    }), 400, 'CONFIRMACION_GOOGLE_INVALIDA');
+    verificarError(await http('/auth/google/desvincular', {
+      token, body: { contrasena: claveLocal, idUsuario: otra.id_usuario },
+    }), 400, 'CONFIRMACION_GOOGLE_INVALIDA');
+    assert.equal(otra.firebase_uid, null);
+    assert.equal(otra.token_version, 0);
+  });
+
+  await t.test('registro y recuperación conservan el contrato HTTP con Google deshabilitado', async () => {
+    const http = clienteHttp();
+    const datos = {
+      tipoDocumento: 'CC', numeroDocumento: '60003401', nombre: 'Cliente Registro',
+      correo: 'registro@example.test', telefono: '3000000000', contrasena: claveLocal,
+    };
+    const claveNueva = 'NuevaClaveDePrueba2';
+    process.env.GOOGLE_SIGN_IN_ENABLED = 'false';
+    try {
+      assert.equal((await http('/auth/register', { body: { ...datos, id_rol: 1 } })).status, 400);
+      const registrada = await http('/auth/register', { body: datos });
+      assert.equal(registrada.status, 201);
+      assert.equal(registrada.body.usuario.rol, 'Cliente');
+      assert.equal(registrada.body.pendienteVerificacion, true);
+      assert.equal(registrada.body.correoEnviado, true);
+      const enlace = correos.at(-1).text.match(/verificar=([a-f0-9]{64})/);
+      assert.ok(enlace);
+      const acceso = () => http('/auth/login', { body: { correo: datos.correo, contrasena: claveLocal } });
+      assert.equal((await acceso()).status, 403);
+      assert.equal((await http('/auth/verificacion', { body: { token: enlace[1] } })).status, 200);
+      const tradicional = await acceso();
+      assert.equal(tradicional.status, 200);
+
+      const recibido = once(buzon, 'recuperacion', { signal: AbortSignal.timeout(3000) });
+      const solicitud = await http('/auth/recuperar/solicitar', { body: { correo: datos.correo } });
+      assert.equal(solicitud.status, 200);
+      const [codigo] = await recibido;
+      const confirmacion = { correo: datos.correo, codigo };
+      assert.equal((await http('/auth/recuperar/verificar', { body: confirmacion })).status, 200);
+      assert.equal((await http('/auth/recuperar/restablecer', {
+        body: { ...confirmacion, contrasena: claveNueva },
+      })).status, 200);
+      verificarError(await http('/auth/me', { method: 'GET', token: tradicional.body.token }), 401, 'SESION_INVALIDADA');
+      assert.equal((await acceso()).status, 401);
+      const nueva = await http('/auth/login', { body: { correo: datos.correo, contrasena: claveNueva } });
+      assert.equal(nueva.status, 200);
+      assert.equal(nueva.body.usuario.rol, 'Cliente');
+    } finally {
+      process.env.GOOGLE_SIGN_IN_ENABLED = 'true';
+    }
   });
 
   await t.test('valida tokens, emisor, correo verificado y proveedor', async () => {

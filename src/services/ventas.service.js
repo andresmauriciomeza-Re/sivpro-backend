@@ -1105,10 +1105,10 @@ export async function listarVentas({
   idUsuario = null,
   idVenta = null,
   incluirComprobantes = false,
-} = {}) {
+} = {}, { avanzar = true } = {}) {
   // El avance por hora se resuelve aquí mismo (pull perezoso): la lista que se
   // va a devolver ya trae las ventas cuya hora de recogida ya pasó.
-  await avanzarAutomaticamente();
+  if (avanzar) await avanzarAutomaticamente();
   const where = [];
   const params = [];
   if (idUsuario) { params.push(idUsuario); where.push(`c.id_usuario::text = $${params.length}::text`); }
@@ -1235,7 +1235,7 @@ export async function listarVentas({
   return rows;
 }
 
-export async function obtenerVentaCliente(idUsuario, idVenta) {
+export async function obtenerVentaCliente(idUsuario, idVenta, { avanzar = true } = {}) {
   const { rows } = await query(
     `SELECT c.id_usuario
        FROM tb_venta v
@@ -1252,7 +1252,7 @@ export async function obtenerVentaCliente(idUsuario, idVenta) {
     idUsuario,
     idVenta,
     incluirComprobantes: true,
-  });
+  }, { avanzar });
   if (!ventas[0]) throw new AppError('Venta no encontrada.', 404);
   return ventas[0];
 }

@@ -11,7 +11,7 @@ const habilitado = process.env.SIVPRO_CHATBOT_TEST_CLUSTER === 'aislado-local';
 test('PostgreSQL aislado: conversación, permisos, relaciones y filas sintéticas reales', { skip: !habilitado }, async (t) => {
   const url = new URL(process.env.DATABASE_URL);
   assert.equal(url.hostname, '127.0.0.1');
-  assert.equal(url.port, '55439');
+  assert.equal(url.port, process.env.SIVPRO_CHATBOT_TEST_PORT === '55449' ? '55449' : '55439');
   assert.equal(url.pathname, '/sivpro_chatbot_aislado');
   const estadoInicial = process.env.JWT_SECRET;
   process.env.JWT_SECRET = 'secreto-local-exclusivo-del-fixture-lectura';

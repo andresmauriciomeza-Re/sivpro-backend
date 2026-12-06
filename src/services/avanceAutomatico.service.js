@@ -86,9 +86,10 @@ export async function avanzarAutomaticamente({ pedidoListoId = null } = {}) {
 
   // Solo lo confirmado y solo si algún estado cambió de verdad. Se junta todo
   // para enviar un solo mensaje por recurso al final.
-  const cambios = ordenes.length || ventas.length
-    ? [{ recurso: 'ordenes-produccion' }, { recurso: 'ventas' }]
-    : [];
+  const cambios = [
+    ...ordenes.map(({ id_orden_produccion }) => ({ recurso: 'ordenes-produccion', id: id_orden_produccion })),
+    ...[...ventas, ...listos].map(({ id_venta }) => ({ recurso: 'ventas', id: id_venta })),
+  ];
 
   for (const { id_venta } of ventas) void notificarEstadoPedido(id_venta, 'Completado');
   for (const { id_venta } of listos) void notificarEstadoPedido(id_venta, 'Listo para recoger');

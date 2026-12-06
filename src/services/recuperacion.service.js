@@ -1,150 +1,129 @@
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import AppError from '../errors/AppError.js';
-import { query } from '../config/db.js';
+import { query, transaction } from '../config/db.js';
+import { CUENTA_ACTIVA } from './activacion.service.js';
 import { enviarAvisoCambioContrasena, enviarCodigoRecuperacion } from './mail.service.js';
-import {
-  registrarFalloVerificacion,
-  reiniciarFallosVerificacion,
-} from '../utils/recoveryLimiter.js';
+import { reservarIntentoVerificacion } from '../utils/recoveryLimiter.js';
 
 const CODIGO_INVALIDO = 'El código es incorrecto o venció.';
-const DEMASIADOS_INTENTOS = 'Demasiados intentos. Solicita un código nuevo.';
-const CONTRASENA_ACTUALIZADA =
-  'Contraseña actualizada. Ya puedes iniciar sesión.';
+const CONTRASENA_ACTUALIZADA = 'Contraseña actualizada. Ya puedes iniciar sesión.';
 const SIN_BASE_DE_DATOS = 'No se pudo conectar con la base de datos.';
+const HASH_FALSO = bcrypt.hashSync(crypto.randomBytes(32).toString('hex'), 10);
 
-const MAX_FALLOS_VERIFICACION = 5;
-const HASH_FALSO = bcrypt.hashSync('000000', 10);
+const CUENTA_RECUPERABLE = `
+  ${CUENTA_ACTIVA} AND u.contrasena IS NOT NULL AND u.token_activacion IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM tb_usuarios otra
+     WHERE otra.id_usuario <> u.id_usuario AND LOWER(BTRIM(otra.correo)) = LOWER(BTRIM(u.correo))
+  )
+`;
 
-const CONSULTA_USUARIO_ACTIVO = `
-  SELECT id_usuario, nombre, correo
-  FROM tb_usuarios
-  WHERE LOWER(correo) = LOWER($1) AND estado = TRUE AND contrasena IS NOT NULL
+const CONSULTA_CUENTA = `
+  SELECT u.id_usuario, u.correo, u.codigo_recuperacion, u.token_version
+    FROM tb_usuarios u
+   WHERE LOWER(BTRIM(u.correo)) = LOWER(BTRIM($1)) AND ${CUENTA_RECUPERABLE}
 `;
 
 const ACTUALIZAR_CODIGO = `
-  UPDATE tb_usuarios
-  SET codigo_recuperacion = $1, codigo_expira = NOW() + INTERVAL '15 minutes'
-  WHERE id_usuario = $2
+  UPDATE tb_usuarios u
+     SET codigo_recuperacion = $1, codigo_expira = clock_timestamp() + INTERVAL '15 minutes'
+   WHERE u.id_usuario = $2 AND u.correo = $3 AND u.token_version = $4
+     AND u.codigo_recuperacion IS NOT DISTINCT FROM $5 AND ${CUENTA_RECUPERABLE}
+   RETURNING u.correo, u.nombre
 `;
 
-const CONSULTA_CODIGO_VIGENTE = `
-  SELECT id_usuario, nombre, correo, codigo_recuperacion
-  FROM tb_usuarios
-  WHERE LOWER(correo) = LOWER($1)
-    AND codigo_recuperacion IS NOT NULL
-    AND codigo_expira > NOW()
-    AND estado = TRUE
+const CODIGO_VIGENTE = `
+  u.id_usuario = $2 AND u.codigo_recuperacion = $3 AND u.correo = $4 AND u.token_version = $5
+  AND u.codigo_expira > clock_timestamp() AND ${CUENTA_RECUPERABLE}
 `;
 
 const ANULAR_CODIGO = `
-  UPDATE tb_usuarios
-  SET codigo_recuperacion = NULL, codigo_expira = NULL
-  WHERE LOWER(correo) = LOWER($1) AND codigo_recuperacion IS NOT NULL
+  UPDATE tb_usuarios u SET codigo_recuperacion = $1, codigo_expira = NULL
+   WHERE ${CODIGO_VIGENTE}
 `;
 
 const RESTABLECER_CONTRASENA = `
-  UPDATE tb_usuarios
-  SET contrasena = $1, token_version = token_version + 1,
-      codigo_recuperacion = NULL, codigo_expira = NULL,
-      token_activacion = NULL, token_activacion_expira = NULL
-  WHERE id_usuario = $2 AND codigo_recuperacion = $3
+  UPDATE tb_usuarios u
+     SET contrasena = $1, token_version = token_version + 1,
+         codigo_recuperacion = NULL, codigo_expira = NULL
+   WHERE ${CODIGO_VIGENTE}
+   RETURNING u.correo, u.nombre
 `;
 
-async function consultar(sql, params) {
-  try {
-    return await query(sql, params);
-  } catch (error) {
-    console.error('Error de base de datos:', error.code);
-    throw new AppError(SIN_BASE_DE_DATOS, 503);
-  }
+async function buscarCuenta(correo, exigeCodigo = false) {
+  const sql = exigeCodigo
+    ? `${CONSULTA_CUENTA} AND u.codigo_recuperacion IS NOT NULL AND u.codigo_expira > clock_timestamp()`
+    : CONSULTA_CUENTA;
+  const { rows } = await query(sql, [correo]);
+  return rows[0];
 }
 
 export async function procesarSolicitudRecuperacion(correo) {
-  try {
-    const { rows } = await consultar(CONSULTA_USUARIO_ACTIVO, [correo]);
-    const usuario = rows[0];
-    if (!usuario) {
-      return;
-    }
+  const cuenta = await buscarCuenta(correo);
+  if (!cuenta) return;
 
-    const codigo = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
-    const hash = await bcrypt.hash(codigo, 10);
-
-    await consultar(ACTUALIZAR_CODIGO, [hash, usuario.id_usuario]);
-    reiniciarFallosVerificacion(correo);
-
-    await enviarCodigoRecuperacion(usuario.correo, usuario.nombre, codigo);
-  } catch (error) {
-    console.error('Error al procesar la recuperación:', error?.code || error?.message || error);
-  }
+  const codigo = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  const hash = await bcrypt.hash(codigo, 10);
+  const { rows: [destino] } = await query(ACTUALIZAR_CODIGO, [
+    hash, cuenta.id_usuario, cuenta.correo, cuenta.token_version, cuenta.codigo_recuperacion,
+  ]);
+  if (destino) await enviarCodigoRecuperacion(destino.correo, destino.nombre, codigo);
 }
 
 async function validarCodigoActivo(correo, codigo) {
-  const claveCorreo = correo.trim().toLowerCase();
-
-  const { rows } = await consultar(CONSULTA_CODIGO_VIGENTE, [correo]);
-  const usuario = rows[0];
-  const hash = usuario?.codigo_recuperacion || HASH_FALSO;
-
-  let coincide = false;
+  const cuenta = await buscarCuenta(correo, true);
+  const claveIntento = cuenta ? cuenta.codigo_recuperacion : correo.trim().toLowerCase();
+  const finalizar = reservarIntentoVerificacion(claveIntento);
+  let valido = false;
+  let agotado;
   try {
-    coincide = await bcrypt.compare(codigo, hash);
-  } catch (error) {
-    coincide = false;
+    const coincide = await bcrypt.compare(codigo, cuenta?.codigo_recuperacion ?? HASH_FALSO);
+    valido = Boolean(cuenta && coincide);
+  } finally {
+    agotado = finalizar(valido);
   }
-
-  if (!usuario || !coincide) {
-    const fallos = registrarFalloVerificacion(claveCorreo);
-    if (fallos >= MAX_FALLOS_VERIFICACION) {
-      await consultar(ANULAR_CODIGO, [correo]);
-      throw new AppError(DEMASIADOS_INTENTOS, 429);
-    }
-    throw new AppError(CODIGO_INVALIDO, 400);
+  if (valido) return cuenta;
+  if (agotado && cuenta) {
+    await query(ANULAR_CODIGO, [null, cuenta.id_usuario, cuenta.codigo_recuperacion, cuenta.correo, cuenta.token_version]);
   }
+  if (agotado) throw new AppError('Demasiados intentos. Solicita un código nuevo.', 429);
+  throw new AppError(CODIGO_INVALIDO, 400);
+}
 
-  return usuario;
+function errorRecuperacion(error) {
+  if (error instanceof AppError) return error;
+  return new AppError(SIN_BASE_DE_DATOS, 503, 'RECUPERACION_NO_DISPONIBLE');
 }
 
 export async function verificarCodigoRecuperacion(correo, codigo) {
-  await validarCodigoActivo(correo, codigo);
-  return { valido: true };
+  try {
+    await validarCodigoActivo(correo, codigo);
+    return { valido: true };
+  } catch (error) {
+    throw errorRecuperacion(error);
+  }
 }
 
-export async function restablecerContrasena(correo, codigo, contrasena) {
-  const usuario = await validarCodigoActivo(correo, codigo);
-
-  const hashContrasena = await bcrypt.hash(contrasena, 10);
-
-  const { rowCount } = await consultar(RESTABLECER_CONTRASENA, [
-    hashContrasena,
-    usuario.id_usuario,
-    usuario.codigo_recuperacion,
-  ]);
-
-  if (rowCount === 0) {
-    throw new AppError(CODIGO_INVALIDO, 400);
-  }
-
-  // Aviso de seguridad: se dispara DESPUÉS de guardar con éxito y sin
-  // esperarlo (fire-and-forget). Si el SMTP falla, el cambio ya está hecho
-  // y la respuesta sigue siendo 200; el error queda en la consola.
-  const correoAviso = typeof usuario.correo === 'string' ? usuario.correo.trim() : '';
-  if (!correoAviso) {
-    console.error(
-      `Aviso de cambio de contraseña omitido: el usuario ${usuario.id_usuario} no tiene correo definido`
-    );
-  } else {
-    enviarAvisoCambioContrasena({
-      correo: correoAviso,
-      nombre: usuario.nombre,
-    }).catch((error) => {
-      console.error(
-        `No se pudo enviar el aviso de cambio de contraseña a ${correoAviso}: ${error?.code || error?.message || error}`
-      );
+export async function restablecerContrasena(correo, codigo, contrasena, requestId) {
+  try {
+    const cuenta = await validarCodigoActivo(correo, codigo);
+    const hashContrasena = await bcrypt.hash(contrasena, 10);
+    const actualizada = await transaction(async (client) => {
+      // La expiración se comprueba después de adquirir el bloqueo de la cuenta.
+      await client.query('SELECT id_usuario FROM tb_usuarios WHERE id_usuario = $1 FOR UPDATE', [cuenta.id_usuario]);
+      const { rows: [usuario] } = await client.query(RESTABLECER_CONTRASENA, [
+        hashContrasena, cuenta.id_usuario, cuenta.codigo_recuperacion, cuenta.correo, cuenta.token_version,
+      ]);
+      if (!usuario) throw new AppError(CODIGO_INVALIDO, 400);
+      return usuario;
     });
-  }
 
-  return { mensaje: CONTRASENA_ACTUALIZADA };
+    void enviarAvisoCambioContrasena(actualizada).catch(() => {
+      console.error('Aviso de cambio de contraseña fallido', { requestId, codigo: 'RECUPERACION_AVISO_FALLIDO' });
+    });
+    return { mensaje: CONTRASENA_ACTUALIZADA };
+  } catch (error) {
+    throw errorRecuperacion(error);
+  }
 }

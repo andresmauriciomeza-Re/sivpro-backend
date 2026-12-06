@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { listarOrdenesProduccionController, obtenerOrdenProduccionController } from '../src/controllers/ordenesProduccion.controller.js';
+import { pool } from '../src/config/db.js';
 import { agruparLineasPorOrden } from '../src/services/ordenesProduccion.service.js';
 
 test('agruparLineasPorOrden conserva el mapeo y el orden de las líneas por orden', () => {
@@ -103,4 +105,25 @@ test('agruparLineasPorOrden conserva el mapeo y el orden de las líneas por orde
     merma: null,
     unidad: 'und',
   }]);
+});
+
+test('el panel del piloto lee lista y detalle sin ejecutar el avance operativo', async (t) => {
+  const intentoAvance = new Error('se intentó iniciar el avance');
+  const conectar = t.mock.method(pool, 'connect', async () => { throw intentoAvance; });
+  t.mock.method(pool, 'query', async (sql) => {
+    assert.match(sql.trim(), /^SELECT\b/i);
+    return { rows: sql.includes('FROM tb_orden_produccion ') ? [{ id_orden_produccion: 31 }] : [] };
+  });
+  for (const controlador of [listarOrdenesProduccionController, obtenerOrdenProduccionController]) {
+    const req = { app: { locals: {} }, query: { avanzar: 'false' }, params: { id: '31' } };
+    let respuesta;
+    const res = { json: body => { respuesta = body; } };
+    await controlador(req, res, error => assert.equal(error, intentoAvance));
+    assert.equal(respuesta, undefined);
+    req.app.locals.lecturasOperativasSinAvance = true;
+    await controlador(req, res, error => { throw error; });
+    const fila = Array.isArray(respuesta) ? respuesta[0] : respuesta;
+    assert.equal(fila.id_orden_produccion, 31);
+  }
+  assert.equal(conectar.mock.callCount(), 2);
 });

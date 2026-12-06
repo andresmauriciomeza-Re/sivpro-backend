@@ -10,8 +10,11 @@ export function solicitarCodigo(req, res, next) {
   try {
     res.status(200).json({ mensaje: MENSAJE_SOLICITUD });
 
-    procesarSolicitudRecuperacion(req.body.correo).catch((error) => {
-      console.error('Error en segundo plano de recuperación:', error.code);
+    void procesarSolicitudRecuperacion(req.body.correo).catch(() => {
+      console.error('Error en segundo plano de recuperación', {
+        requestId: res.getHeader('X-Request-Id'),
+        codigo: 'RECUPERACION_SOLICITUD_FALLIDA',
+      });
     });
   } catch (error) {
     next(error);
@@ -35,7 +38,8 @@ export async function restablecer(req, res, next) {
     const resultado = await restablecerContrasena(
       req.body.correo,
       req.body.codigo,
-      req.body.contrasena
+      req.body.contrasena,
+      res.getHeader('X-Request-Id')
     );
     res.status(200).json(resultado);
   } catch (error) {

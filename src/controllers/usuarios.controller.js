@@ -26,19 +26,19 @@ export async function editarClienteControlador(req, res, next) {
 
 export async function borrarCliente(req, res, next) {
   try {
-    res.status(200).json(await eliminarCliente(req.params.id, req.usuario.id));
+    res.status(200).json(await eliminarCliente(req.params.id, { id: req.usuario.id, version: req.sesion.version }));
   } catch (error) { next(error); }
 }
 
 export async function cambiarEstadoClienteControlador(req, res, next) {
   try {
-    res.status(200).json(await cambiarEstadoCliente(req.params.id, req.body.estado, req.usuario.id));
+    res.status(200).json(await cambiarEstadoCliente(req.params.id, req.body.estado, { id: req.usuario.id, version: req.sesion.version }));
   } catch (error) { next(error); }
 }
 
 export async function cambiarEstadoUsuarioControlador(req, res, next) {
   try {
-    res.status(200).json(await cambiarEstadoUsuario(req.params.id, req.body.estado, req.usuario.id));
+    res.status(200).json(await cambiarEstadoUsuario(req.params.id, req.body.estado, { id: req.usuario.id, version: req.sesion.version }));
   } catch (error) { next(error); }
 }
 
@@ -78,7 +78,7 @@ export async function buscarClientesPorNombreControlador(req, res, next) {
 
 export async function borrarUsuario(req, res, next) {
   try {
-    const resultado = await eliminarUsuario(req.params.id, req.usuario.id);
+    const resultado = await eliminarUsuario(req.params.id, { id: req.usuario.id, version: req.sesion.version });
     res.status(200).json(resultado);
   } catch (error) {
     next(error);

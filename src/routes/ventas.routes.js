@@ -31,6 +31,12 @@ const permisoVentas = (privilegio) => requierePermiso({
   mensaje: `No tienes permiso para ${privilegio.toLowerCase()} ventas.`,
 });
 
+// Las respuestas con ventas, pagos y comprobantes contienen datos privados.
+router.use(['/ventas', '/devoluciones'], (_req, res, next) => {
+  res.set('Cache-Control', 'private, no-store');
+  next();
+});
+
 router.post('/ventas', verificarToken, crearVentaClienteController);
 router.get('/ventas/mias', verificarToken, listarMisVentasController);
 router.get('/ventas/mias/:id/pagos', verificarToken, obtenerMisPagosVentaController);
