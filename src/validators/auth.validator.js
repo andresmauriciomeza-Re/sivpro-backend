@@ -30,6 +30,43 @@ export function validarLogin(req, res, next) {
   next();
 }
 
+function esIdTokenFirebase(valor) {
+  return typeof valor === 'string' && valor.length <= 8192 &&
+    /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){2}$/.test(valor);
+}
+
+export function validarIngresoGoogle(req, res, next) {
+  const [esquema, idToken, extra] = (req.headers.authorization || '').split(' ');
+  if (esquema !== 'Bearer' || !esIdTokenFirebase(idToken) || extra !== undefined) {
+    throw new AppError('La credencial de Google no es válida.', 401, 'GOOGLE_TOKEN_INVALIDO');
+  }
+  req.firebaseIdToken = idToken;
+  next();
+}
+
+function validarConfirmacionGoogle(body, vincular) {
+  const campos = vincular ? ['contrasena', 'firebaseIdToken'] : ['contrasena'];
+  if (
+    !body || typeof body !== 'object' || Array.isArray(body) ||
+    Object.keys(body).some(campo => !campos.includes(campo)) ||
+    typeof body.contrasena !== 'string' ||
+    !body.contrasena.length || body.contrasena.length > MAX_LENGTH ||
+    (vincular && !esIdTokenFirebase(body.firebaseIdToken))
+  ) {
+    throw new AppError('Los datos de confirmación son inválidos.', 400, 'CONFIRMACION_GOOGLE_INVALIDA');
+  }
+}
+
+export function validarVinculacionGoogle(req, res, next) {
+  validarConfirmacionGoogle(req.body, true);
+  next();
+}
+
+export function validarDesvinculacionGoogle(req, res, next) {
+  validarConfirmacionGoogle(req.body, false);
+  next();
+}
+
 // Registro público: solo CC, CE y Pasaporte (el frontend manda el código "PP";
 // "Pasaporte" se acepta como alias). TI u otro tipo → 400.
 const TIPOS_DOCUMENTO = ['CC', 'CE', 'PP', 'Pasaporte'];

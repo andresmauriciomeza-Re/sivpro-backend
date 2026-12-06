@@ -1,5 +1,11 @@
 import { Router } from 'express';
-import { loginRateLimit, perfilRateLimit } from '../utils/loginLimiter.js';
+import {
+  limitarCambiosGoogle,
+  limitarConfirmacionGoogle,
+  limitarIngresoGoogle,
+  loginRateLimit,
+  perfilRateLimit,
+} from '../utils/loginLimiter.js';
 import { registerRateLimit } from '../utils/registerLimiter.js';
 import { activacionRateLimit } from '../utils/activacionLimiter.js';
 import { reenvioVerificacionRateLimit } from '../utils/verificacionLimiter.js';
@@ -9,17 +15,25 @@ import {
 } from '../validators/verificacion.validator.js';
 import {
   validarActualizacionPerfil,
+  validarDesvinculacionGoogle,
+  validarIngresoGoogle,
   validarLogin,
   validarRegistro,
+  validarVinculacionGoogle,
 } from '../validators/auth.validator.js';
 import { verificarToken } from '../middlewares/auth.js';
 import {
   actualizarPerfil,
+  desvincularCuentaGoogle,
+  exigirGoogleHabilitado,
   iniciarSesion,
+  iniciarSesionGoogle,
   obtenerPerfil,
   reenviarVerificacionControlador,
   registrar,
   verificarCorreoControlador,
+  verificarSesionParaGoogle,
+  vincularCuentaGoogle,
 } from '../controllers/auth.controller.js';
 
 const router = Router();
@@ -36,6 +50,25 @@ router.post(
   reenviarVerificacionControlador
 );
 router.post('/auth/login', loginRateLimit, validarLogin, iniciarSesion);
+router.post('/auth/google', exigirGoogleHabilitado, limitarIngresoGoogle, validarIngresoGoogle, iniciarSesionGoogle);
+router.post(
+  '/auth/google/vincular',
+  exigirGoogleHabilitado,
+  limitarCambiosGoogle,
+  verificarSesionParaGoogle,
+  limitarConfirmacionGoogle,
+  validarVinculacionGoogle,
+  vincularCuentaGoogle
+);
+router.post(
+  '/auth/google/desvincular',
+  exigirGoogleHabilitado,
+  limitarCambiosGoogle,
+  verificarSesionParaGoogle,
+  limitarConfirmacionGoogle,
+  validarDesvinculacionGoogle,
+  desvincularCuentaGoogle
+);
 router.get('/auth/me', verificarToken, obtenerPerfil);
 router.put(
   '/auth/perfil',

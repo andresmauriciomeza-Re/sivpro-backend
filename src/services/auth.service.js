@@ -21,10 +21,19 @@ const normalizarNombre = (valor) => {
     .map((p, i) => i && lower.has(p) ? p : p.charAt(0).toLocaleUpperCase('es') + p.slice(1)).join(' ');
 };
 
+// La representación de la fila permite distinguir columnas ausentes de valores NULL.
+const ESTADO_VINCULO_GOOGLE = `
+  CASE
+    WHEN NOT (to_jsonb(u) ?& ARRAY['firebase_uid', 'google_subject']) THEN NULL
+    WHEN to_jsonb(u)->>'firebase_uid' IS NULL AND to_jsonb(u)->>'google_subject' IS NULL THEN FALSE
+    WHEN to_jsonb(u)->>'firebase_uid' IS NOT NULL AND to_jsonb(u)->>'google_subject' IS NOT NULL THEN TRUE
+  END AS google_vinculado
+`;
+
 const CONSULTA_LOGIN = `
   SELECT u.id_usuario, u.tipo_documento, u.nombre, u.correo, u.telefono,
          u.contrasena, u.estado, u.id_rol, u.token_activacion, u.token_version,
-         r.nombre AS rol, r.estado AS rol_estado
+         r.nombre AS rol, r.estado AS rol_estado, ${ESTADO_VINCULO_GOOGLE}
   FROM tb_usuarios u
   JOIN tb_roles r ON r.id_rol = u.id_rol
   WHERE LOWER(u.correo) = LOWER($1) AND u.correo IS NOT NULL
@@ -33,10 +42,36 @@ const CONSULTA_LOGIN = `
 const CONSULTA_POR_ID = `
   SELECT u.id_usuario, u.tipo_documento, u.nombre, u.correo, u.telefono,
          u.estado, u.id_rol,
-         r.nombre AS rol, r.estado AS rol_estado
+         r.nombre AS rol, r.estado AS rol_estado, ${ESTADO_VINCULO_GOOGLE}
   FROM tb_usuarios u
   JOIN tb_roles r ON r.id_rol = u.id_rol
   WHERE u.id_usuario = $1
+`;
+
+const CONSULTA_CUENTA_GOOGLE = `
+  SELECT u.id_usuario, u.tipo_documento, u.nombre, u.correo, u.telefono,
+         u.contrasena, u.estado, u.id_rol, u.token_activacion, u.token_version,
+         u.firebase_uid, u.google_subject,
+         r.nombre AS rol, r.estado AS rol_estado, ${ESTADO_VINCULO_GOOGLE}
+    FROM tb_usuarios u
+    JOIN tb_roles r ON r.id_rol = u.id_rol
+`;
+
+const CONSULTA_ESQUEMA_GOOGLE = `
+  SELECT (
+    (SELECT count(*) FROM pg_catalog.pg_attribute a
+      WHERE a.attrelid = t.oid AND a.attnum > 0 AND NOT a.attisdropped
+        AND a.attname IN ('firebase_uid', 'google_subject')
+        AND a.atttypid = 'pg_catalog.text'::regtype AND NOT a.attnotnull) = 2
+    AND
+    (SELECT count(*) FROM pg_catalog.pg_constraint c
+      WHERE c.conrelid = t.oid AND c.convalidated
+        AND ((c.contype = 'u' AND NOT c.condeferrable AND c.conname IN (
+          'tb_usuarios_firebase_uid_key', 'tb_usuarios_google_subject_key'
+        )) OR (c.contype = 'c' AND c.conname = 'ck_usuarios_identidad_google_completa'))) = 3
+  ) AS esquema_google_preparado
+  FROM pg_catalog.pg_class t
+  WHERE t.oid = to_regclass('public.tb_usuarios') AND t.oid = to_regclass('tb_usuarios')
 `;
 
 const PERMISOS_ROL_BASE = `
@@ -180,6 +215,7 @@ function armarUsuario(datos, permisos, roles) {
     telefono: datos.telefono ?? '',
     rol: datos.rol,
     esSuperAdmin: Boolean(superAdminId) && String(datos.id_usuario) === superAdminId,
+    ...(typeof datos.google_vinculado === 'boolean' && { googleVinculado: datos.google_vinculado }),
     permisos,
     roles,
   };
@@ -214,12 +250,18 @@ export async function login(correo, contrasena) {
     throw new AppError(CREDENCIALES_INVALIDAS, 401);
   }
 
-  const permisos = await obtenerPermisos(usuario.id_rol, usuario.id_usuario);
-  const roles = await obtenerRolesAsignados(usuario.id_rol, usuario.id_usuario);
-  usuario.rol = (await rolBaseEfectivo(usuario.id_rol, usuario.id_usuario)).nombre ?? usuario.rol;
+  return crearSesion(usuario, 'contrasena');
+}
 
+async function crearSesion(usuario, origen) {
+  const rolBase = await rolBaseEfectivo(usuario.id_rol, usuario.id_usuario);
+  const [permisos, roles] = await Promise.all([
+    obtenerPermisos(usuario.id_rol, usuario.id_usuario, rolBase),
+    obtenerRolesAsignados(usuario.id_rol, usuario.id_usuario, rolBase),
+  ]);
+  const rol = rolBase.nombre ?? usuario.rol;
   const token = jwt.sign(
-    { sub: usuario.id_usuario, rol: usuario.rol, tv: usuario.token_version ?? 0 },
+    { sub: usuario.id_usuario, rol, tv: usuario.token_version ?? 0, origen },
     process.env.JWT_SECRET,
     {
       algorithm: 'HS256',
@@ -229,8 +271,119 @@ export async function login(correo, contrasena) {
 
   return {
     token,
-    usuario: await armarUsuario(usuario, permisos, roles),
+    usuario: armarUsuario({ ...usuario, rol }, permisos, roles),
   };
+}
+
+function cuentaHabilitadaParaGoogle(usuario) {
+  return Boolean(usuario?.estado && usuario.rol_estado && !usuario.token_activacion && usuario.contrasena);
+}
+
+function conflictoIdentidadGoogle() {
+  return new AppError('No se pudo vincular la identidad de Google.', 409, 'GOOGLE_VINCULO_EN_CONFLICTO');
+}
+
+function identidadGoogleNoDisponible() {
+  return new AppError('No se pudo completar la autenticación.', 503, 'AUTENTICACION_NO_DISPONIBLE');
+}
+
+async function operarIdentidadGoogle(operacion) {
+  try {
+    return await operacion();
+  } catch (error) {
+    if (error instanceof AppError && error.statusCode !== 503) throw error;
+    if (error?.code === '23505' && (
+      error.constraint === 'tb_usuarios_firebase_uid_key' ||
+      error.constraint === 'tb_usuarios_google_subject_key'
+    )) {
+      throw conflictoIdentidadGoogle();
+    }
+    throw identidadGoogleNoDisponible();
+  }
+}
+
+export async function comprobarEsquemaGoogle() {
+  const { rows: [esquema] } = await operarIdentidadGoogle(() => query(CONSULTA_ESQUEMA_GOOGLE));
+  if (esquema?.esquema_google_preparado !== true) throw identidadGoogleNoDisponible();
+}
+
+export function loginGoogle({ firebaseUid, googleSubject }) {
+  return operarIdentidadGoogle(async () => {
+    const { rows: [usuario] } = await query(
+      `${CONSULTA_CUENTA_GOOGLE} WHERE u.firebase_uid = $1 AND u.google_subject = $2`,
+      [firebaseUid, googleSubject]
+    );
+    if (!cuentaHabilitadaParaGoogle(usuario)) {
+      throw new AppError('El acceso con Google no está habilitado para esta identidad.', 403, 'ACCESO_GOOGLE_NO_HABILITADO');
+    }
+    // El JWT conserva la versión leída junto al vínculo. Una desvinculación
+    // concurrente incrementa esa versión e impide usar la sesión resultante.
+    return crearSesion(usuario, 'google');
+  });
+}
+
+function confirmacionLocalRechazada() {
+  return new AppError('No se pudo confirmar la identidad de SIVPRO.', 403, 'CONFIRMACION_LOCAL_RECHAZADA');
+}
+
+async function cambiarVinculoGoogle(idUsuario, version, contrasena, identidad) {
+  return operarIdentidadGoogle(async () => {
+    const consulta = `${CONSULTA_CUENTA_GOOGLE} WHERE u.id_usuario = $1`;
+    const { rows: [anterior] } = await query(consulta, [idUsuario]);
+    if (
+      !cuentaHabilitadaParaGoogle(anterior) ||
+      anterior.token_version !== version ||
+      !(await bcrypt.compare(contrasena, anterior.contrasena))
+    ) {
+      throw confirmacionLocalRechazada();
+    }
+
+    await transaction(async (client) => {
+      const { rows: [usuario] } = await client.query(
+        `${consulta} FOR UPDATE OF u FOR SHARE OF r`,
+        [idUsuario]
+      );
+      if (
+        !cuentaHabilitadaParaGoogle(usuario) ||
+        usuario.contrasena !== anterior.contrasena ||
+        usuario.token_version !== version
+      ) {
+        throw confirmacionLocalRechazada();
+      }
+
+      if (!identidad) {
+        await client.query(
+          `UPDATE tb_usuarios
+              SET firebase_uid = NULL, google_subject = NULL, token_version = token_version + 1
+            WHERE id_usuario = $1`,
+          [idUsuario]
+        );
+        return;
+      }
+
+      const { correo, firebaseUid, googleSubject } = identidad;
+      if (usuario.correo?.trim().toLowerCase() !== correo) {
+        throw new AppError('El acceso con Google no está habilitado para esta identidad.', 403, 'ACCESO_GOOGLE_NO_HABILITADO');
+      }
+      if (usuario.firebase_uid === firebaseUid && usuario.google_subject === googleSubject) return;
+      if (usuario.firebase_uid !== null || usuario.google_subject !== null) {
+        throw conflictoIdentidadGoogle();
+      }
+
+      await client.query(
+        'UPDATE tb_usuarios SET firebase_uid = $1, google_subject = $2 WHERE id_usuario = $3',
+        [firebaseUid, googleSubject, idUsuario]
+      );
+    });
+  });
+}
+
+export function vincularGoogle(idUsuario, version, contrasena, identidad) {
+  return cambiarVinculoGoogle(idUsuario, version, contrasena, identidad);
+}
+
+export function desvincularGoogle(idUsuario, version, contrasena) {
+  return cambiarVinculoGoogle(idUsuario, version, contrasena, null);
 }
 
 export async function obtenerUsuarioPorId(idUsuario) {

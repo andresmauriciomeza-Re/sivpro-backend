@@ -42,6 +42,10 @@ export async function verificarToken(req, res, next) {
     }
 
     req.usuario = { id: usuario.id_usuario, rol: usuario.rol, idRol: usuario.id_rol, nombre: usuario.nombre };
+    req.sesion = {
+      origen: payload.origen ?? 'contrasena',
+      version: Number(usuario.token_version ?? 0),
+    };
     return next();
   } catch (error) {
     return next(error);
