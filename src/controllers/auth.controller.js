@@ -8,11 +8,13 @@ import {
   loginGoogle,
   obtenerUsuarioPorId,
   registrarCliente,
+  registrarClienteGoogle,
   revocarSesionesUsuario,
   vincularGoogle,
 } from '../services/auth.service.js';
 import { googleSignInHabilitado, verificarIdentidadGoogle } from '../config/firebase.js';
 import AppError from '../errors/AppError.js';
+import { validarFormatoCorreo } from '../validators/auth.validator.js';
 import { verificarToken } from '../middlewares/auth.js';
 import {
   enviarCorreoBienvenida,
@@ -64,6 +66,17 @@ export async function iniciarSesionGoogle(req, res) {
   await comprobarEsquemaGoogle();
   const identidad = await verificarIdentidadGoogle(req.firebaseIdToken);
   res.status(200).json(await loginGoogle(identidad));
+}
+
+export async function registrarGoogle(req, res) {
+  await comprobarEsquemaGoogle();
+  const identidad = await verificarIdentidadGoogle(req.firebaseIdToken);
+  // Mismas reglas de formato y longitud que el correo del registro normal.
+  validarFormatoCorreo(identidad.correo);
+  const sesion = await registrarClienteGoogle(req.body, identidad);
+  // Google ya verificó el correo: va directo la bienvenida (nunca lanza).
+  void enviarCorreoBienvenida(sesion.usuario);
+  res.status(201).json(sesion);
 }
 
 export async function vincularCuentaGoogle(req, res) {
