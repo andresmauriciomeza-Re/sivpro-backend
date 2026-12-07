@@ -337,14 +337,49 @@ export async function comprobarEsquemaGoogle() {
   if (esquema?.esquema_google_preparado !== true) throw identidadGoogleNoDisponible();
 }
 
-export function loginGoogle({ firebaseUid, googleSubject, correo }) {
+/** Por qué no entra una identidad de Google YA verificada. El correo es de quien
+ *  llama, así que puede saber el estado de su propia cuenta. */
+async function rechazoLoginGoogle({ firebaseUid, googleSubject, correo }) {
+  const noHabilitado = () => new AppError('El acceso con Google no está habilitado para esta identidad.', 403, 'ACCESO_GOOGLE_NO_HABILITADO');
+  const { rows } = await query(
+    `${CONSULTA_CUENTA_GOOGLE} WHERE LOWER(BTRIM(u.correo)) = LOWER(BTRIM($1)) LIMIT 2`,
+    [correo]
+  );
+  const [cuenta] = rows;
+  if (rows.length > 1 || (cuenta && (!cuenta.estado || !cuenta.rol_estado))) return noHabilitado();
+
+  const vinculoPropio = cuenta?.firebase_uid === firebaseUid && cuenta?.google_subject === googleSubject;
+  if (!vinculoPropio) {
+    // La cuenta tiene otro vínculo, o esta identidad ya pertenece a otra cuenta:
+    // ni registrarse ni vincular funcionaría.
+    if (cuenta && (cuenta.firebase_uid !== null || cuenta.google_subject !== null)) return noHabilitado();
+    const { rows: enUso } = await query(CONSULTA_IDENTIDAD_GOOGLE_EXISTE, [firebaseUid, googleSubject]);
+    if (enUso.length) return noHabilitado();
+  }
+
+  if (!cuenta) {
+    return new AppError('No hay una cuenta registrada con este correo.', 403, 'GOOGLE_CUENTA_NO_REGISTRADA');
+  }
+  if (cuenta.token_activacion) {
+    return new AppError(CUENTA_NO_ACTIVADA, 403, 'CUENTA_PENDIENTE_ACTIVACION');
+  }
+  if (vinculoPropio || !cuenta.contrasena) return noHabilitado();
+  return new AppError(
+    'Tu cuenta aún no está vinculada a Google. Inicia sesión con tu contraseña y vincúlala desde tu perfil.',
+    403,
+    'GOOGLE_CUENTA_SIN_VINCULAR'
+  );
+}
+
+export function loginGoogle(identidad) {
+  const { firebaseUid, googleSubject, correo } = identidad;
   return operarIdentidadGoogle(async () => {
     const { rows: [usuario] } = await query(
       `${CONSULTA_CUENTA_GOOGLE} WHERE u.firebase_uid = $1 AND u.google_subject = $2`,
       [firebaseUid, googleSubject]
     );
     if (!cuentaHabilitadaParaGoogle(usuario) || usuario.correo?.trim().toLowerCase() !== correo) {
-      throw new AppError('El acceso con Google no está habilitado para esta identidad.', 403, 'ACCESO_GOOGLE_NO_HABILITADO');
+      throw await rechazoLoginGoogle(identidad);
     }
     // El JWT conserva la versión leída junto al vínculo. Una desvinculación
     // concurrente incrementa esa versión e impide usar la sesión resultante.
@@ -680,4 +715,77 @@ export async function registrarCliente(datos) {
     },
     verificacion: { token: verificacion.token, vencimiento: verificacion.vencimiento },
   };
+}
+
+// Google ya verificó el correo: la cuenta nace activada (sin token_activacion).
+const INSERT_USUARIO_GOOGLE = `
+  INSERT INTO tb_usuarios (id_usuario, tipo_documento, nombre, correo, contrasena, telefono, id_rol,
+                           firebase_uid, google_subject)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+`;
+
+const CONSULTA_IDENTIDAD_GOOGLE_EXISTE = `
+  SELECT 1 FROM tb_usuarios WHERE firebase_uid = $1 OR google_subject = $2
+`;
+
+export function registrarClienteGoogle(datos, { firebaseUid, googleSubject, correo }) {
+  const { tipoDocumento, numeroDocumento, nombre, telefono, contrasena } = datos;
+  const correoDuplicado = () => new AppError(CORREO_DUPLICADO, 409, 'CORREO_DUPLICADO');
+  const documentoDuplicado = () => new AppError(DOCUMENTO_DUPLICADO, 409, 'DOCUMENTO_DUPLICADO');
+
+  return operarIdentidadGoogle(async () => {
+    const hash = await bcrypt.hash(contrasena, 10);
+    let usuario;
+    try {
+      usuario = await transaction(async (client) => {
+        if ((await client.query(CONSULTA_CORREO_EXISTE, [correo])).rows.length) {
+          throw correoDuplicado();
+        }
+        if ((await client.query(CONSULTA_IDENTIDAD_GOOGLE_EXISTE, [firebaseUid, googleSubject])).rows.length) {
+          throw conflictoIdentidadGoogle();
+        }
+        if ((await client.query(CONSULTA_DOCUMENTO_EXISTE, [numeroDocumento])).rows.length) {
+          throw documentoDuplicado();
+        }
+        const { rows: [rolCliente] } = await client.query(CONSULTA_ROL_CLIENTE, []);
+        if (!rolCliente) {
+          console.log('Falta el rol Cliente en tb_roles');
+          throw new AppError(ERROR_INTERNO, 500);
+        }
+
+        await client.query(INSERT_USUARIO_GOOGLE, [
+          numeroDocumento,
+          tipoDocumento,
+          normalizarNombre(nombre),
+          correo,
+          hash,
+          telefono,
+          rolCliente.id_rol,
+          firebaseUid,
+          googleSubject,
+        ]);
+        await client.query(INSERT_CLIENTE, [numeroDocumento]);
+
+        const { rows: [creado] } = await client.query(
+          `${CONSULTA_CUENTA_GOOGLE} WHERE u.id_usuario = $1`,
+          [numeroDocumento]
+        );
+        // Con el rol Cliente deshabilitado no se deja una cuenta que no podría entrar.
+        if (!cuentaHabilitadaParaGoogle(creado)) {
+          throw new AppError('El acceso con Google no está habilitado para esta identidad.', 403, 'ACCESO_GOOGLE_NO_HABILITADO');
+        }
+        return creado;
+      });
+    } catch (error) {
+      // Registros simultáneos: las restricciones UNIQUE deciden quién gana. Las de
+      // firebase_uid y google_subject las traduce operarIdentidadGoogle.
+      if (esCorreoDuplicado(error)) throw correoDuplicado();
+      if (error.code === '23505' &&
+          ['tb_usuarios_pkey', 'tb_cliente_id_usuario_key'].includes(error.constraint)) {
+        throw documentoDuplicado();
+      }
+      throw error;
+    }
+    return crearSesion(usuario, 'google');
+  });
 }

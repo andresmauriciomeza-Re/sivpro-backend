@@ -205,13 +205,17 @@ export function validarConfirmacionCambioCorreo(req, res, next) {
   next();
 }
 
-export function validarRegistro(req, res, next) {
-  const body = req.body || {};
+// Registro con Google: sin correo (sale del ID token) y con términos aceptados.
+const CAMPOS_REGISTRO_GOOGLE = [
+  ...CAMPOS_REGISTRO.filter((campo) => campo !== 'correo'),
+  'aceptaTerminos',
+];
 
+function normalizarRegistro(body, camposPermitidos, { conCorreo }) {
   if (typeof body !== 'object' || Array.isArray(body)) {
     throw new AppError('La solicitud no es válida.', 400);
   }
-  if (Object.keys(body).some((campo) => !CAMPOS_REGISTRO.includes(campo))) {
+  if (Object.keys(body).some((campo) => !camposPermitidos.includes(campo))) {
     throw new AppError('La solicitud tiene campos no permitidos.', 400);
   }
 
@@ -254,7 +258,7 @@ export function validarRegistro(req, res, next) {
     throw new AppError(MENSAJES.nombre, 400);
   }
 
-  const correoLimpio = validarFormatoCorreo(correo);
+  const correoLimpio = conCorreo ? validarFormatoCorreo(correo) : undefined;
 
   if (!esTexto(telefono)) {
     throw new AppError(MENSAJES.telefono, 400);
@@ -267,15 +271,28 @@ export function validarRegistro(req, res, next) {
 
   validarFormatoContrasena(contrasena);
 
-  req.body = {
+  return {
     tipoDocumento: tipo,
     numeroDocumento: numero,
     nombre: nombreLimpio,
-    correo: correoLimpio,
+    ...(conCorreo && { correo: correoLimpio }),
     telefono: telefonoLimpio,
     contrasena,
   };
+}
 
+export function validarRegistro(req, res, next) {
+  req.body = normalizarRegistro(req.body || {}, CAMPOS_REGISTRO, { conCorreo: true });
+  next();
+}
+
+export function validarRegistroGoogle(req, res, next) {
+  const body = req.body || {};
+  const datos = normalizarRegistro(body, CAMPOS_REGISTRO_GOOGLE, { conCorreo: false });
+  if (body.aceptaTerminos !== true) {
+    throw new AppError('Debes aceptar los términos y condiciones.', 400);
+  }
+  req.body = datos;
   next();
 }
 

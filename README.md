@@ -214,10 +214,50 @@ backend actualizado.
 | POST | `/api/auth/login` | no | `200 { "token": "...", "usuario": { ... } }` |
 | GET | `/api/auth/me` | Bearer | Perfil del usuario autenticado |
 | POST | `/api/auth/google` | Firebase ID token | `200 { "token": "...", "usuario": { ... } }` |
+| POST | `/api/auth/google/registro` | Firebase ID token | Registro de cliente con Google; `201 { "token": "...", "usuario": { ... } }` |
 | POST | `/api/auth/google/vincular` | JWT de SIVPRO tradicional | `204` con contraseña actual e ID token de Firebase reciente |
 | POST | `/api/auth/google/desvincular` | JWT de SIVPRO | `204` con contraseña actual. Invalida los JWT anteriores |
 
 El objeto `usuario` de ambos inicios de sesión y el perfil de `/api/auth/me` incluyen `googleVinculado` cuando es conocido. `true` indica que ambos identificadores están vinculados y `false` que ambos son nulos. Si falta alguna columna o la fila tiene un vínculo parcial, se omite el campo. La disponibilidad de Google Sign-In se controla por separado con `GOOGLE_SIGN_IN_ENABLED`. Las rutas de vinculación y desvinculación conservan sus respuestas `204` sin cuerpo. Si el esquema requerido no está listo, las rutas de Google habilitadas devuelven `503 AUTENTICACION_NO_DISPONIBLE`.
+
+#### Rechazos de `POST /api/auth/google`
+
+Primero se verifica el token (firma, revocación, proveedor `google.com` y correo verificado); si falla, la respuesta no depende de que exista una cuenta. Con el token verificado, el correo es de quien llama y el `403` indica el estado de su cuenta. El correo se compara sin distinguir mayúsculas.
+
+| `code` (todos `403`) | Causa | Qué puede hacer el cliente |
+| --- | --- | --- |
+| `GOOGLE_CUENTA_NO_REGISTRADA` | No hay cuenta con ese correo | Ofrecer `/api/auth/google/registro` |
+| `GOOGLE_CUENTA_SIN_VINCULAR` | La cuenta está activa y sin Google vinculado | Entrar con contraseña y vincular desde el perfil |
+| `CUENTA_PENDIENTE_ACTIVACION` | La cuenta aún no se ha activado | Revisar el correo de activación |
+| `ACCESO_GOOGLE_NO_HABILITADO` | Token de otro proveedor o sin correo verificado, cuenta o rol inactivo, identidad de Google distinta o ya usada en otra cuenta, y cualquier otro caso | Entrar con contraseña |
+
+#### `POST /api/auth/google/registro`
+
+Crea la cuenta de un cliente nuevo y devuelve la sesión, con el mismo cuerpo que `/api/auth/google`. Requiere `Authorization: Bearer <Firebase ID token>` y este cuerpo:
+
+```json
+{
+  "tipoDocumento": "CC",
+  "numeroDocumento": "1234567890",
+  "nombre": "Nombre Apellido",
+  "telefono": "3001234567",
+  "contrasena": "ClaveSegura1",
+  "aceptaTerminos": true
+}
+```
+
+Todos los campos son obligatorios y siguen las reglas de `/api/auth/register`: `tipoDocumento` es `CC`, `CE` o `PP` (alias `Pasaporte`). `aceptaTerminos` debe ser `true`; solo se valida, no se guarda. El correo sale siempre del token: enviar `correo` u otro campo responde `400`. La cuenta nace activada, vinculada a Google y con rol Cliente; se envía la bienvenida y no el correo de verificación.
+
+| Estado | `code` | Causa |
+| --- | --- | --- |
+| 400 | — | Cuerpo inválido, o correo de Google que no cumple las reglas del registro (máximo 60 caracteres) |
+| 401 | `GOOGLE_TOKEN_INVALIDO`, `GOOGLE_TOKEN_EXPIRADO`, `GOOGLE_TOKEN_REVOCADO` | Problema con el ID token |
+| 403 | `ACCESO_GOOGLE_NO_HABILITADO` | Correo sin verificar, otro proveedor, token con tenant o rol Cliente deshabilitado |
+| 409 | `CORREO_DUPLICADO`, `DOCUMENTO_DUPLICADO`, `GOOGLE_VINCULO_EN_CONFLICTO` | Correo, documento o identidad de Google ya registrados |
+| 429 | `DEMASIADOS_INTENTOS` | Más de 10 solicitudes en 15 minutos desde la misma IP |
+| 503 | `GOOGLE_SIGN_IN_DESHABILITADO`, `FIREBASE_NO_DISPONIBLE`, `AUTENTICACION_NO_DISPONIBLE` | Función apagada o servicio no disponible |
+
+Ante un `503 AUTENTICACION_NO_DISPONIBLE`, la cuenta pudo haber quedado creada: intenta `/api/auth/google` antes de repetir el registro.
 
 ### Recuperación de contraseña
 

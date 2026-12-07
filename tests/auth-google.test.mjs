@@ -53,6 +53,8 @@ test('Google Sign-In por HTTP con Firebase y PostgreSQL simulados', async t => {
   let fallarLectura = false;
   let fallarTransaccion = false;
   let antesDelBloqueo;
+  let restriccionAlInsertar;
+  const transaccion = [];
 
   function usuario(idRol = 3, datos = {}) {
     const id = String(10000000 + ++secuencia);
@@ -144,6 +146,24 @@ test('Google Sign-In por HTTP con Firebase y PostgreSQL simulados', async t => {
       return fila(encontrada?.id_usuario === segundo ? null : encontrada);
     }
     if (consulta === "SELECT id_rol FROM tb_roles WHERE nombre = 'Cliente'") return fila({ id_rol: 3 });
+    if (consulta === 'SELECT 1 FROM tb_usuarios WHERE firebase_uid = $1 OR google_subject = $2') {
+      return fila([...usuarios.values()].find(u => u.firebase_uid === primero || u.google_subject === segundo));
+    }
+    if (consulta.startsWith('INSERT INTO tb_usuarios') && consulta.includes('google_subject')) {
+      assert.doesNotMatch(consulta, /token_activacion/);
+      const [id, tipoDocumento, nombre, correo, contrasena, telefono, idRol, uid, subject] = args;
+      const existentes = [...usuarios.values()];
+      const restriccion = restriccionAlInsertar ??
+        (usuarios.has(id) ? 'tb_usuarios_pkey'
+          : porCorreo(correo) ? 'ux_usuarios_correo_normalizado'
+          : existentes.some(u => u.firebase_uid === uid) ? 'tb_usuarios_firebase_uid_key'
+          : existentes.some(u => u.google_subject === subject) ? 'tb_usuarios_google_subject_key' : null);
+      if (restriccion) {
+        throw Object.assign(new Error('Detalle de la restricción'), { code: '23505', constraint: restriccion });
+      }
+      return fila(usuario(idRol, { id_usuario: id, tipo_documento: tipoDocumento, nombre,
+        correo, contrasena, telefono, firebase_uid: uid, google_subject: subject }));
+    }
     if (consulta.startsWith('INSERT INTO tb_usuarios')) {
       const [id, tipoDocumento, nombre, correo, contrasena, telefono, idRol, activacion] = args;
       return fila(usuario(idRol, { id_usuario: id, tipo_documento: tipoDocumento, nombre,
@@ -224,6 +244,7 @@ test('Google Sign-In por HTTP con Firebase y PostgreSQL simulados', async t => {
           await anterior;
           antesDelBloqueo?.(usuarios.get(id));
         }
+        transaccion.push(sql.trim().split(/\s+/)[0]);
         return ejecutar(sql, args);
       },
       release() { desbloquear?.(); },
@@ -268,6 +289,160 @@ test('Google Sign-In por HTTP con Firebase y PostgreSQL simulados', async t => {
     assert.equal(typeof resultado.body.error.message, 'string');
   }
 
+  let documento = 70000000;
+  function datosRegistro(cambios = {}) {
+    return {
+      tipoDocumento: 'CC', numeroDocumento: String(++documento), nombre: 'cliente de google',
+      telefono: '300 000 0000', contrasena: claveLocal, aceptaTerminos: true, ...cambios,
+    };
+  }
+
+  // Persona que aún no tiene cuenta: solo existe su identidad en Firebase.
+  function tokenNuevo(opciones = {}) {
+    const id = 'nuevo' + ++secuencia;
+    return tokenGoogle({ id_usuario: id, correo: id + '@example.test' }, opciones);
+  }
+
+  const registrarConGoogle = (http, token, body = datosRegistro()) =>
+    http('/auth/google/registro', { token, body });
+
+  await t.test('registro con Google crea un Cliente activado y vinculado, y luego permite entrar', async () => {
+    const http = clienteHttp();
+    const token = tokenNuevo();
+    const { email, uid } = tokens.get(token);
+    const body = datosRegistro({ tipoDocumento: 'PP' });
+    const enviados = correos.length;
+    transaccion.length = 0;
+    const res = await registrarConGoogle(http, token, body);
+    assert.equal(res.status, 201);
+    assert.equal(res.cache, 'no-store');
+    assert.deepEqual([transaccion[0], transaccion.at(-1)], ['BEGIN', 'COMMIT']);
+    assert.equal(transaccion.filter(sentencia => sentencia === 'INSERT').length, 2);
+
+    const cuenta = usuarios.get(body.numeroDocumento);
+    assert.equal(cuenta.correo, email);
+    assert.equal(cuenta.id_rol, 3);
+    assert.equal(cuenta.token_activacion, null);
+    assert.equal(cuenta.tipo_documento, 'Pasaporte');
+    assert.equal(cuenta.telefono, '3000000000');
+    assert.equal(cuenta.nombre, 'Cliente de Google');
+    assert.equal(cuenta.firebase_uid, uid);
+    assert.equal(cuenta.google_subject, tokens.get(token).firebase.identities['google.com'][0]);
+    assert.equal(await bcrypt.compare(claveLocal, cuenta.contrasena), true);
+    assert.equal(bcrypt.getRounds(cuenta.contrasena), 10);
+
+    assert.deepEqual(Object.keys(res.body).sort(), ['token', 'usuario']);
+    assert.equal(res.body.usuario.rol, 'Cliente');
+    assert.equal(res.body.usuario.googleVinculado, true);
+    const claims = jwt.verify(res.body.token, secretoPruebas);
+    assert.deepEqual([claims.sub, claims.rol, claims.origen], [body.numeroDocumento, 'Cliente', 'google']);
+
+    // Solo la bienvenida: sin correo de verificación.
+    assert.equal(correos.length, enviados + 1);
+    assert.equal(correos.at(-1).to, email);
+    assert.doesNotMatch(correos.at(-1).text, /verificar=/);
+
+    const ingreso = await http('/auth/google', { token });
+    assert.equal(ingreso.status, 200);
+    assert.deepEqual(ingreso.body.usuario, res.body.usuario);
+    const tradicional = await http('/auth/login', { body: { correo: email, contrasena: claveLocal } });
+    assert.equal(tradicional.status, 200);
+  });
+
+  await t.test('registro con Google rechaza el correo del body y valida como el registro normal', async () => {
+    const http = clienteHttp();
+    const antes = usuarios.size;
+    const token = tokenNuevo();
+    for (const cambios of [
+      { correo: 'otro@example.test' }, { id_rol: 1 }, { numeroDocumento: undefined },
+      { contrasena: 'debil' }, { aceptaTerminos: undefined }, { aceptaTerminos: 'true' },
+    ]) {
+      const res = await registrarConGoogle(http, token, datosRegistro(cambios));
+      assert.equal(res.status, 400, JSON.stringify(cambios));
+      assert.equal(res.body.error.statusCode, 400);
+      assert.equal(typeof res.body.error.message, 'string');
+    }
+    const largo = tokenNuevo({ email: 'a'.repeat(60) + '@example.test' });
+    assert.equal((await registrarConGoogle(http, largo)).status, 400);
+    assert.equal(usuarios.size, antes);
+  });
+
+  await t.test('registro con Google responde 409 ante correo, documento o identidad en uso', async () => {
+    const http = clienteHttp();
+    const cuenta = usuario();
+    vinculoExistente(cuenta);
+    const antes = usuarios.size;
+    const enviados = correos.length;
+    verificarError(await registrarConGoogle(http, tokenNuevo({ email: cuenta.correo.toUpperCase() })), 409, 'CORREO_DUPLICADO');
+    for (const identidad of [{ uid: cuenta.firebase_uid }, { subject: cuenta.google_subject }]) {
+      verificarError(await registrarConGoogle(http, tokenNuevo(identidad)), 409, 'GOOGLE_VINCULO_EN_CONFLICTO');
+    }
+    verificarError(await registrarConGoogle(http, tokenNuevo(),
+      datosRegistro({ numeroDocumento: cuenta.id_usuario })), 409, 'DOCUMENTO_DUPLICADO');
+    assert.equal(usuarios.size, antes);
+    assert.equal(correos.length, enviados);
+  });
+
+  await t.test('registro con Google convierte las carreras en 409 y no en 500', async () => {
+    const http = clienteHttp();
+    for (const [restriccion, code] of [
+      ['ux_usuarios_correo_normalizado', 'CORREO_DUPLICADO'],
+      ['tb_usuarios_correo_key', 'CORREO_DUPLICADO'],
+      ['tb_usuarios_pkey', 'DOCUMENTO_DUPLICADO'],
+      ['tb_usuarios_firebase_uid_key', 'GOOGLE_VINCULO_EN_CONFLICTO'],
+      ['tb_usuarios_google_subject_key', 'GOOGLE_VINCULO_EN_CONFLICTO'],
+    ]) {
+      restriccionAlInsertar = restriccion;
+      transaccion.length = 0;
+      try {
+        verificarError(await registrarConGoogle(http, tokenNuevo()), 409, code);
+        assert.equal(transaccion.at(-1), 'ROLLBACK');
+      } finally {
+        restriccionAlInsertar = undefined;
+      }
+    }
+    const token = tokenNuevo();
+    const simultaneos = await Promise.all([registrarConGoogle(http, token), registrarConGoogle(http, token)]);
+    assert.deepEqual(simultaneos.map(r => r.status).sort(), [201, 409]);
+  });
+
+  await t.test('registro con Google responde a un token rechazado igual que /auth/google', async () => {
+    const http = clienteHttp();
+    const antes = usuarios.size;
+    const fallo = code => {
+      const token = tokenNuevo();
+      tokens.set(token, Object.assign(new Error('Detalle sensible simulado'), { code }));
+      return token;
+    };
+    for (const [token, status, code] of [
+      [tokenNuevo({ email_verified: false }), 403, 'ACCESO_GOOGLE_NO_HABILITADO'],
+      [tokenNuevo({ firebase: { sign_in_provider: 'password', identities: { 'google.com': ['1'] } } }), 403, 'ACCESO_GOOGLE_NO_HABILITADO'],
+      [tokenNuevo({ firebase: { tenant: 't', sign_in_provider: 'google.com', identities: { 'google.com': ['1'] } } }), 403, 'ACCESO_GOOGLE_NO_HABILITADO'],
+      [fallo('auth/id-token-revoked'), 401, 'GOOGLE_TOKEN_REVOCADO'],
+      [fallo('auth/id-token-expired'), 401, 'GOOGLE_TOKEN_EXPIRADO'],
+      [undefined, 401, 'GOOGLE_TOKEN_INVALIDO'],
+    ]) {
+      const registro = await registrarConGoogle(http, token);
+      verificarError(registro, status, code);
+      assert.deepEqual(registro.body, (await http('/auth/google', { token })).body);
+    }
+    assert.equal(usuarios.size, antes);
+  });
+
+  await t.test('registro con Google falla cerrado y limita los intentos por IP', async () => {
+    const http = clienteHttp();
+    fallarTransaccion = true;
+    try {
+      verificarError(await registrarConGoogle(http, tokenNuevo()), 503, 'AUTENTICACION_NO_DISPONIBLE');
+    } finally {
+      fallarTransaccion = false;
+    }
+    for (let i = 1; i < 10; i += 1) {
+      assert.equal((await registrarConGoogle(http, tokenNuevo(), {})).status, 400);
+    }
+    verificarError(await registrarConGoogle(http, tokenNuevo()), 429, 'DEMASIADOS_INTENTOS');
+  });
+
   await t.test('deshabilitado por defecto sin llamar Firebase o PostgreSQL y conserva login y perfil', async () => {
     const http = clienteHttp();
     const cuenta = usuario();
@@ -275,7 +450,7 @@ test('Google Sign-In por HTTP con Firebase y PostgreSQL simulados', async t => {
     try {
       const dbAntes = lecturas.mock.callCount();
       const sdkAntes = sdk.mock.callCount();
-      for (const ruta of ['/auth/google', '/auth/google/vincular', '/auth/google/desvincular']) {
+      for (const ruta of ['/auth/google', '/auth/google/registro', '/auth/google/vincular', '/auth/google/desvincular']) {
         verificarError(await http(ruta), 503, 'GOOGLE_SIGN_IN_DESHABILITADO');
       }
       assert.equal(lecturas.mock.callCount(), dbAntes);
@@ -363,23 +538,83 @@ test('Google Sign-In por HTTP con Firebase y PostgreSQL simulados', async t => {
       verificarError(await desvincular('incorrecta'), 403, 'CONFIRMACION_LOCAL_RECHAZADA');
       assert.equal((await desvincular(claveLocal)).status, 204);
       assert.deepEqual([cuenta.firebase_uid, cuenta.google_subject, cuenta.token_version], [null, null, 1]);
+      verificarError(await http('/auth/google', { token: tokenGoogle(cuenta) }), 403, 'GOOGLE_CUENTA_SIN_VINCULAR');
       for (const token of [tradicional.token, google.body.token]) {
         verificarError(await http('/auth/me', { method: 'GET', token }), 401, 'SESION_INVALIDADA');
       }
-      verificarError(await http('/auth/google', { token: firebase }), 403, 'ACCESO_GOOGLE_NO_HABILITADO');
+      // El token viejo trae el correo anterior, que ya no tiene cuenta.
+      verificarError(await http('/auth/google', { token: firebase }), 403, 'GOOGLE_CUENTA_NO_REGISTRADA');
       const nueva = await login(http, cuenta);
       assert.equal(jwt.verify(nueva.token, secretoPruebas).tv, 1);
       assert.deepEqual(nueva.usuario, { ...tradicional.usuario, correo: cuenta.correo });
     });
   }
 
-  await t.test('correo conocido sin vínculo, UID incorrecto y subject incorrecto se rechazan igual', async () => {
+  await t.test('distingue correo inexistente y cuenta sin vincular; UID o subject incorrectos no', async () => {
     const http = clienteHttp();
     const cuenta = usuario();
-    verificarError(await http('/auth/google', { token: tokenGoogle(cuenta) }), 403, 'ACCESO_GOOGLE_NO_HABILITADO');
+    verificarError(await http('/auth/google', { token: tokenNuevo() }), 403, 'GOOGLE_CUENTA_NO_REGISTRADA');
+    verificarError(await http('/auth/google', { token: tokenGoogle(cuenta) }), 403, 'GOOGLE_CUENTA_SIN_VINCULAR');
     vinculoExistente(cuenta);
     for (const opcion of [{ uid: 'uid-distinto' }, { subject: 'subject-distinto' }]) {
       verificarError(await http('/auth/google', { token: tokenGoogle(cuenta, opcion) }), 403, 'ACCESO_GOOGLE_NO_HABILITADO');
+    }
+  });
+
+  await t.test('el correo se compara sin distinguir mayúsculas, al ingresar y al registrarse', async () => {
+    const http = clienteHttp();
+    const cuenta = usuario(3, { correo: 'Persona.Mayusculas@Example.TEST' });
+    const antes = usuarios.size;
+    verificarError(await http('/auth/google', { token: tokenGoogle(cuenta) }), 403, 'GOOGLE_CUENTA_SIN_VINCULAR');
+    for (const email of ['persona.mayusculas@example.test', 'PERSONA.MAYUSCULAS@EXAMPLE.TEST']) {
+      verificarError(await registrarConGoogle(http, tokenNuevo({ email })), 409, 'CORREO_DUPLICADO');
+    }
+    assert.equal(usuarios.size, antes);
+    const vinculada = await http('/auth/google', { token: vinculoExistente(cuenta) });
+    assert.equal(vinculada.status, 200);
+  });
+
+  await t.test('pendiente de activación tiene código propio; inactivo, rol inactivo o identidad ajena no', async () => {
+    const http = clienteHttp();
+    const pendiente = usuario(3, { token_activacion: 'pendiente' });
+    verificarError(await http('/auth/google', { token: tokenGoogle(pendiente) }), 403, 'CUENTA_PENDIENTE_ACTIVACION');
+    for (const datos of [{ estado: false }, { rol_estado: false }]) {
+      for (const extra of [{}, { token_activacion: 'pendiente' }]) {
+        const cuenta = usuario(3, { ...datos, ...extra });
+        verificarError(await http('/auth/google', { token: tokenGoogle(cuenta) }), 403, 'ACCESO_GOOGLE_NO_HABILITADO');
+      }
+    }
+    // Una identidad ya vinculada a otra cuenta no puede registrarse ni vincularse.
+    const duena = usuario();
+    vinculoExistente(duena);
+    const identidad = { uid: duena.firebase_uid, subject: duena.google_subject };
+    for (const token of [tokenNuevo(identidad), tokenGoogle(usuario(), identidad)]) {
+      verificarError(await http('/auth/google', { token }), 403, 'ACCESO_GOOGLE_NO_HABILITADO');
+    }
+  });
+
+  await t.test('un token que no pasa la verificación responde igual exista o no la cuenta, sin buscarla', async () => {
+    const http = clienteHttp();
+    const cuenta = usuario();
+    const fallo = (token, code) => {
+      tokens.set(token, Object.assign(new Error('Detalle sensible simulado'), { code }));
+      return token;
+    };
+    for (const crear of [
+      datos => tokenGoogle(datos, { email_verified: false }),
+      datos => tokenGoogle(datos, { firebase: { sign_in_provider: 'password', identities: { 'google.com': ['1'] } } }),
+      datos => tokenGoogle(datos, { aud: 'otro' }),
+      datos => fallo(tokenGoogle(datos), 'auth/id-token-revoked'),
+      datos => fallo(tokenGoogle(datos), 'auth/argument-error'),
+    ]) {
+      const consultas = lecturas.mock.callCount();
+      const existente = await http('/auth/google', { token: crear(cuenta) });
+      const inexistente = await http('/auth/google', { token: crear({ id_usuario: 'nadie', correo: 'nadie@example.test' }) });
+      assert.deepEqual(existente, inexistente);
+      assert.ok([401, 403].includes(existente.status));
+      assert.ok(['GOOGLE_TOKEN_INVALIDO', 'GOOGLE_TOKEN_REVOCADO', 'ACCESO_GOOGLE_NO_HABILITADO'].includes(existente.body.error.code));
+      // Solo la comprobación del esquema de cada solicitud.
+      assert.equal(lecturas.mock.callCount(), consultas + 2);
     }
   });
 
@@ -438,9 +673,14 @@ test('Google Sign-In por HTTP con Firebase y PostgreSQL simulados', async t => {
 
   await t.test('usuario inactivo, rol deshabilitado y activación pendiente; empleado vencido entra como Cliente', async () => {
     const http = clienteHttp();
-    for (const datos of [{ estado: false }, { rol_estado: false }, { token_activacion: 'pendiente' }, { contrasena: null }]) {
+    for (const [datos, code] of [
+      [{ estado: false }, 'ACCESO_GOOGLE_NO_HABILITADO'],
+      [{ rol_estado: false }, 'ACCESO_GOOGLE_NO_HABILITADO'],
+      [{ token_activacion: 'pendiente' }, 'CUENTA_PENDIENTE_ACTIVACION'],
+      [{ contrasena: null }, 'ACCESO_GOOGLE_NO_HABILITADO'],
+    ]) {
       const cuenta = usuario(3, datos);
-      verificarError(await http('/auth/google', { token: vinculoExistente(cuenta) }), 403, 'ACCESO_GOOGLE_NO_HABILITADO');
+      verificarError(await http('/auth/google', { token: vinculoExistente(cuenta) }), 403, code);
     }
     const empleado = usuario(2, { vigente: false });
     const resultado = await http('/auth/google', { token: vinculoExistente(empleado) });

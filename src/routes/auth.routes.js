@@ -3,6 +3,7 @@ import {
   limitarCambiosGoogle,
   limitarConfirmacionGoogle,
   limitarIngresoGoogle,
+  limitarRegistroGoogle,
   limitarSolicitudCambioCorreoIp,
   limitarSolicitudCambioCorreoCuenta,
   limitarRevocacionSesionesCuenta,
@@ -25,6 +26,7 @@ import {
   validarIngresoGoogle,
   validarLogin,
   validarRegistro,
+  validarRegistroGoogle,
   validarRevocacionSesiones,
   validarVinculacionGoogle,
 } from '../validators/auth.validator.js';
@@ -40,6 +42,7 @@ import {
   obtenerPerfil,
   reenviarVerificacionControlador,
   registrar,
+  registrarGoogle,
   revocarSesiones,
   verificarCorreoControlador,
   verificarSesionParaGoogle,
@@ -61,6 +64,14 @@ router.post(
 );
 router.post('/auth/login', loginRateLimit, validarLogin, iniciarSesion);
 router.post('/auth/google', exigirGoogleHabilitado, limitarIngresoGoogle, validarIngresoGoogle, iniciarSesionGoogle);
+router.post(
+  '/auth/google/registro',
+  exigirGoogleHabilitado,
+  limitarRegistroGoogle,
+  validarIngresoGoogle,
+  validarRegistroGoogle,
+  registrarGoogle
+);
 router.post(
   '/auth/google/vincular',
   exigirGoogleHabilitado,

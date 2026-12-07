@@ -84,6 +84,7 @@ function crearLimiteAutenticacion(maximo, obtenerClave) {
 
 export const limitarIngresoGoogle = crearLimiteAutenticacion(30, req => req.ip);
 export const limitarCambiosGoogle = crearLimiteAutenticacion(20, req => req.ip);
+export const limitarRegistroGoogle = crearLimiteAutenticacion(10, req => req.ip);
 export const limitarConfirmacionGoogle = crearLimiteAutenticacion(8, req => String(req.usuario.id));
 export const limitarRevocacionSesionesIp = crearLimiteAutenticacion(20, req => req.ip);
 export const limitarRevocacionSesionesCuenta = crearLimiteAutenticacion(8, req => String(req.usuario.id));
