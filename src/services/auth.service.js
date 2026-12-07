@@ -1,4 +1,6 @@
 import bcrypt from 'bcryptjs';
+import { createHash, randomInt } from 'node:crypto';
+import { enviarCodigoCambioCorreo } from './mail.service.js';
 import jwt from 'jsonwebtoken';
 import AppError from '../errors/AppError.js';
 import { query, transaction } from '../config/db.js';
@@ -461,35 +463,111 @@ const CONSULTA_CORREO_DE_OTRO = `
   SELECT 1 FROM tb_usuarios WHERE LOWER(BTRIM(correo)) = LOWER(BTRIM($1)) AND id_usuario <> $2
 `;
 
-const UPDATE_PERFIL = `
-  UPDATE tb_usuarios
-     SET correo = $1::text, telefono = $2,
-         codigo_recuperacion = CASE WHEN correo IS DISTINCT FROM $1::text THEN NULL ELSE codigo_recuperacion END,
-         codigo_expira = CASE WHEN correo IS DISTINCT FROM $1::text THEN NULL ELSE codigo_expira END,
-         token_activacion_expira = CASE WHEN correo IS DISTINCT FROM $1::text AND token_activacion IS NOT NULL
-                                        THEN clock_timestamp() ELSE token_activacion_expira END
-   WHERE id_usuario = $3
+const CAMBIO_CORREO_REQUERIDO = 'CAMBIO_CORREO_VERIFICACION_REQUERIDA';
+const MINUTOS_CAMBIO_CORREO = 15;
+const MAX_INTENTOS_CAMBIO_CORREO = 5;
+const solicitudCambioCorreo = hash => createHash('sha256').update(hash).digest('hex');
+const CONSULTA_CAMBIO_CORREO = `
+  SELECT u.correo, u.contrasena, u.token_version, u.correo_pendiente,
+         u.correo_pendiente_hash, u.correo_pendiente_intentos,
+         u.correo_pendiente_version, u.correo_pendiente_vence > clock_timestamp() AS vigente,
+         (to_jsonb(u)->>'firebase_uid' IS NOT NULL OR to_jsonb(u)->>'google_subject' IS NOT NULL) AS google
+    FROM tb_usuarios u JOIN tb_roles r ON r.id_rol = u.id_rol
+   WHERE u.id_usuario = $1 AND u.estado AND r.estado AND u.token_activacion IS NULL
+   FOR UPDATE OF u
+`;
+const BORRAR_CAMBIO_CORREO = `
+  correo_pendiente = NULL, correo_pendiente_hash = NULL, correo_pendiente_vence = NULL,
+  correo_pendiente_version = NULL, correo_pendiente_intentos = 0
 `;
 
-/**
- * Actualiza SOLO correo y teléfono del usuario autenticado (los demás campos
- * del body se ignoran en el validador). tb_cliente y tb_empleado no copian
- * estos campos (verificado en information_schema), así que basta un solo
- * UPDATE sobre tb_usuarios. Devuelve el perfil completo igual que /auth/me.
- */
 export async function actualizarPerfilUsuario(idUsuario, correo, telefono) {
-  const propio = await consultar(CONSULTA_CORREO_DE_OTRO, [correo, idUsuario]);
-  if (propio.rows.length > 0) {
-    throw new AppError(CORREO_DUPLICADO, 409);
+  const { rowCount } = await query(`
+    UPDATE tb_usuarios SET telefono = $2
+     WHERE id_usuario = $3 AND ($1::text IS NULL OR lower(btrim(correo)) = $1)
+  `, [correo, telefono, idUsuario]);
+  if (!rowCount) {
+    throw new AppError('Para cambiar el correo, verifica la nueva dirección.', 409, CAMBIO_CORREO_REQUERIDO);
   }
-
-  try {
-    await query(UPDATE_PERFIL, [correo, telefono, idUsuario]);
-  } catch (error) {
-    throw mapearErrorDeBase(error);
-  }
-
   return obtenerUsuarioPorId(idUsuario);
+}
+
+async function bloquearCuentaCambioCorreo(client, idUsuario, version) {
+  const { rows: [cuenta] } = await client.query(CONSULTA_CAMBIO_CORREO, [idUsuario]);
+  if (!cuenta || Number(cuenta.token_version) !== version) {
+    throw new AppError('La sesión ya no es válida.', 401, 'SESION_INVALIDADA');
+  }
+  if (cuenta.google) {
+    throw new AppError('Desvincula Google antes de cambiar el correo.', 409, 'CAMBIO_CORREO_GOOGLE_VINCULADO');
+  }
+  return cuenta;
+}
+
+async function comprobarCorreoDisponible(client, correo, idUsuario) {
+  const { rows } = await client.query(CONSULTA_CORREO_DE_OTRO, [correo, idUsuario]);
+  if (rows.length) throw new AppError(CORREO_DUPLICADO, 409, 'CORREO_DUPLICADO');
+}
+
+export async function solicitarCambioCorreo(idUsuario, version, { correo, contrasena }) {
+  const codigo = String(randomInt(1_000_000)).padStart(6, '0');
+  const hash = await bcrypt.hash(codigo, 10);
+  await transaction(async client => {
+    const cuenta = await bloquearCuentaCambioCorreo(client, idUsuario, version);
+    if (!cuenta.contrasena || !await bcrypt.compare(contrasena, cuenta.contrasena)) {
+      throw new AppError('La contraseña actual es incorrecta.', 403, 'CONTRASENA_ACTUAL_INVALIDA');
+    }
+    if (cuenta.correo?.trim().toLowerCase() === correo) {
+      throw new AppError('Ingresa un correo diferente al actual.', 400, 'CORREO_SIN_CAMBIOS');
+    }
+    await comprobarCorreoDisponible(client, correo, idUsuario);
+    await client.query(`
+      UPDATE tb_usuarios SET correo_pendiente = $2, correo_pendiente_hash = $3,
+        correo_pendiente_vence = clock_timestamp() + $4::int * interval '1 minute',
+        correo_pendiente_version = token_version, correo_pendiente_intentos = 0
+       WHERE id_usuario = $1
+    `, [idUsuario, correo, hash, MINUTOS_CAMBIO_CORREO]);
+  });
+  if (!await enviarCodigoCambioCorreo(correo, codigo, MINUTOS_CAMBIO_CORREO)) {
+    await query(`UPDATE tb_usuarios SET ${BORRAR_CAMBIO_CORREO}
+                WHERE id_usuario = $1 AND correo_pendiente_hash = $2`, [idUsuario, hash]);
+    throw new AppError('No se pudo enviar el código. Solicítalo de nuevo.', 503, 'CAMBIO_CORREO_ENVIO_FALLIDO');
+  }
+  return { solicitud: solicitudCambioCorreo(hash), minutos_vigencia: MINUTOS_CAMBIO_CORREO };
+}
+
+export async function confirmarCambioCorreo(idUsuario, version, { solicitud, codigo }) {
+  let resultado;
+  try {
+    resultado = await transaction(async client => {
+      const cuenta = await bloquearCuentaCambioCorreo(client, idUsuario, version);
+      if (!cuenta.vigente || cuenta.correo_pendiente_version !== version ||
+          solicitudCambioCorreo(cuenta.correo_pendiente_hash) !== solicitud) return 'invalido';
+      if (cuenta.correo_pendiente_intentos >= MAX_INTENTOS_CAMBIO_CORREO) return 'agotado';
+      if (!await bcrypt.compare(codigo, cuenta.correo_pendiente_hash)) {
+        const { rows: [actualizada] } = await client.query(`
+          UPDATE tb_usuarios SET correo_pendiente_intentos = correo_pendiente_intentos + 1
+           WHERE id_usuario = $1 RETURNING correo_pendiente_intentos
+        `, [idUsuario]);
+        return actualizada.correo_pendiente_intentos >= MAX_INTENTOS_CAMBIO_CORREO ? 'agotado' : 'invalido';
+      }
+      await comprobarCorreoDisponible(client, cuenta.correo_pendiente, idUsuario);
+      const { rowCount } = await client.query(`
+        UPDATE tb_usuarios SET correo = correo_pendiente, ${BORRAR_CAMBIO_CORREO},
+          codigo_recuperacion = NULL, codigo_expira = NULL, token_version = token_version + 1
+         WHERE id_usuario = $1 AND correo_pendiente_vence > clock_timestamp()
+      `, [idUsuario]);
+      return rowCount ? 'confirmado' : 'invalido';
+    });
+  } catch (error) {
+    if (esCorreoDuplicado(error)) throw new AppError(CORREO_DUPLICADO, 409, 'CORREO_DUPLICADO');
+    throw error;
+  }
+  if (resultado === 'invalido') {
+    throw new AppError('El código es incorrecto o venció.', 400, 'CAMBIO_CORREO_CODIGO_INVALIDO');
+  }
+  if (resultado === 'agotado') {
+    throw new AppError('Demasiados intentos. Solicita un código nuevo.', 429, 'CAMBIO_CORREO_INTENTOS_AGOTADOS');
+  }
 }
 
 const CONSULTA_DOCUMENTO_EXISTE = `
@@ -518,6 +596,10 @@ const INSERT_CLIENTE = `
   INSERT INTO tb_cliente (id_usuario) VALUES ($1)
 `;
 
+function esCorreoDuplicado(error) {
+  return error.code === '23505' && ['tb_usuarios_correo_key', 'ux_usuarios_correo_normalizado'].includes(error.constraint);
+}
+
 function mapearErrorDeBase(error) {
   if (error instanceof AppError) {
     return error;
@@ -526,7 +608,7 @@ function mapearErrorDeBase(error) {
   if (error.code === '23505') {
     console.error('Error de base de datos:', error.code, error.constraint);
 
-    if (error.constraint === 'tb_usuarios_correo_key') {
+    if (esCorreoDuplicado(error)) {
       return new AppError(CORREO_DUPLICADO, 409);
     }
 

@@ -30,33 +30,34 @@ test('rechaza archivos truncados aunque declaren su firma original', () => {
   assert.throws(() => validateFile({ mimetype: 'image/png', buffer: png.subarray(0, 20) }, 'comprobantes'), { statusCode: 415 });
 });
 
-test('un comprobante solo acepta enlaces HTTPS sin credenciales', () => {
+test('un comprobante solo acepta referencias privadas emitidas por la API', () => {
   const tipo = 'Nequi';
-  const comprobante = 'https://res.cloudinary.com/ejemplo/image/upload/archivo.webp';
+  const comprobante = '/api/comprobantes/12345678-1234-1234-1234-123456789abc';
   assert.equal(validarComprobante({ tipo, comprobante }).comprobante, comprobante);
-  for (const url of ['javascript:void(0)', 'http://example.test/a', 'https://cuenta@example.test/a']) {
-    assert.throws(() => validarComprobante({ tipo, comprobante: url }), { statusCode: 400 });
+  for (const url of ['https://example.test/a', '//example.test/a', comprobante + '?permiso=otro', comprobante + '/archivo']) {
+    assert.throws(() => validarComprobante({ tipo, comprobante: url }), { statusCode: 400, code: 'COMPROBANTE_REFERENCIA_INVALIDA' });
   }
 });
 
-test('Cloudinary simulado recibe el comprobante PDF como recurso raw y conserva el contrato de subida', async t => {
+test('Cloudinary conserva la carga de productos y excluye comprobantes privados', async t => {
   const { default: cloudinary } = await import('../src/config/cloudinary.js');
   const { uploadFileToCloudinary } = await import('../src/services/upload.service.js');
   const mock = t.mock.method(cloudinary.uploader, 'upload_stream', (opciones, callback) => {
-    assert.equal(opciones.folder, 'sivpro/comprobantes');
-    assert.equal(opciones.resource_type, 'raw');
-    assert.match(opciones.public_id, /\.pdf$/);
+    assert.equal(opciones.folder, 'sivpro/productos');
+    assert.equal(opciones.resource_type, 'image');
     return {
       end(bytes) {
-        assert.equal(bytes, pdfBytes);
+        assert.equal(bytes, png);
         callback(null, {
-          secure_url: 'https://res.cloudinary.com/ejemplo/raw/upload/referencia.pdf',
-          public_id: 'sivpro/comprobantes/referencia.pdf',
+          secure_url: 'https://res.cloudinary.com/ejemplo/image/upload/referencia.png',
+          public_id: 'sivpro/productos/referencia',
         });
       },
     };
   });
-  const resultado = await uploadFileToCloudinary(pdfBytes, 'comprobantes', 'application/pdf');
+  assert.throws(() => uploadFileToCloudinary(pdfBytes, 'comprobantes', 'application/pdf'), { statusCode: 400 });
+  assert.equal(mock.mock.callCount(), 0);
+  const resultado = await uploadFileToCloudinary(png, 'productos', 'image/png');
   assert.equal(mock.mock.callCount(), 1);
   assert.deepEqual(Object.keys(resultado), ['url', 'publicId']);
 });

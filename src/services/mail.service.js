@@ -195,6 +195,23 @@ async function enviarMensaje(proveedor, tipo, mensaje) {
   return respuesta;
 }
 
+export async function enviarCodigoCambioCorreo(correo, codigo, minutos) {
+  const tipo = 'cambio_correo';
+  const proveedor = proveedorConfigurado(tipo);
+  if (!proveedor) return false;
+  try {
+    const respuesta = await enviarMensaje(proveedor, tipo, {
+      to: correo,
+      subject: 'Confirma tu nuevo correo en S.I.V.PRO',
+      text: `Tu código para confirmar el cambio de correo es ${codigo}. Vence en ${minutos} minutos.`,
+    });
+    return Boolean(respuesta?.accepted?.length);
+  } catch (error) {
+    registrarFalloCorreo(proveedor, tipo, error);
+    return false;
+  }
+}
+
 export async function enviarCodigoRecuperacion(correo, nombre, codigo) {
   const tipo = 'recuperacion';
   const proveedor = proveedorConfigurado(tipo);

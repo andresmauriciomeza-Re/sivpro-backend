@@ -3,6 +3,8 @@ import {
   limitarCambiosGoogle,
   limitarConfirmacionGoogle,
   limitarIngresoGoogle,
+  limitarSolicitudCambioCorreoIp,
+  limitarSolicitudCambioCorreoCuenta,
   limitarRevocacionSesionesCuenta,
   limitarRevocacionSesionesIp,
   loginRateLimit,
@@ -17,6 +19,8 @@ import {
 } from '../validators/verificacion.validator.js';
 import {
   validarActualizacionPerfil,
+  validarSolicitudCambioCorreo,
+  validarConfirmacionCambioCorreo,
   validarDesvinculacionGoogle,
   validarIngresoGoogle,
   validarLogin,
@@ -27,6 +31,8 @@ import {
 import { verificarToken } from '../middlewares/auth.js';
 import {
   actualizarPerfil,
+  confirmarCambioCorreoControlador,
+  solicitarCambioCorreoControlador,
   desvincularCuentaGoogle,
   exigirGoogleHabilitado,
   iniciarSesion,
@@ -90,5 +96,15 @@ router.put(
   validarActualizacionPerfil,
   actualizarPerfil
 );
+
+router.use('/auth/perfil/correo', (_req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  next();
+}, verificarToken);
+router.post('/auth/perfil/correo/solicitar',
+  limitarSolicitudCambioCorreoIp, limitarSolicitudCambioCorreoCuenta,
+  validarSolicitudCambioCorreo, solicitarCambioCorreoControlador);
+router.post('/auth/perfil/correo/confirmar',
+  validarConfirmacionCambioCorreo, confirmarCambioCorreoControlador);
 
 export default router;

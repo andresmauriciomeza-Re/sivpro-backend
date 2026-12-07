@@ -1,6 +1,8 @@
 import {
   actualizarPerfilUsuario,
   comprobarEsquemaGoogle,
+  confirmarCambioCorreo,
+  solicitarCambioCorreo,
   desvincularGoogle,
   login,
   loginGoogle,
@@ -109,6 +111,15 @@ export async function actualizarPerfil(req, res, next) {
   } catch (error) {
     next(error);
   }
+}
+
+export async function solicitarCambioCorreoControlador(req, res) {
+  res.status(202).json(await solicitarCambioCorreo(req.usuario.id, req.sesion.version, req.body));
+}
+
+export async function confirmarCambioCorreoControlador(req, res) {
+  await confirmarCambioCorreo(req.usuario.id, req.sesion.version, req.body);
+  res.status(204).end();
 }
 
 export async function registrar(req, res, next) {

@@ -51,6 +51,8 @@ function crearBaseVenta({ stockGrande = 10, producto = {}, productosExtra = [], 
       if (consulta.startsWith('select id_cliente, estado from tb_cliente')) {
         return { rows: [{ id_cliente: 5, estado: true }] };
       }
+      if (consulta.startsWith('select checkout_hash,')) return { rows: [] };
+      if (consulta.startsWith('update tb_comprobante_archivo') || consulta.startsWith('update tb_venta set checkout_clave')) return { rowCount: 1 };
       if (consulta.startsWith('select p.id_producto, p.id_categoria')) {
         return { rows: productos.filter((p) => params[0].includes(p.id_producto)) };
       }
@@ -719,7 +721,7 @@ test('la venta de tienda continúa Por verificar y no descuenta stock', async ()
   const venta = await conBaseSimulada(base, () => crearVentaCliente(10001, {
     horaRecogida: null,
     lineas: [lineaGrande],
-    pago: { tipo: 'Nequi', comprobante: 'comprobante' },
+    pago: { tipo: 'Nequi', comprobante: '/api/comprobantes/12345678-1234-1234-1234-123456789abc' },
   }));
 
   assert.equal(venta.estado, 'Por verificar');

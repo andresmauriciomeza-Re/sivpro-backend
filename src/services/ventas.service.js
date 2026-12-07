@@ -1,4 +1,7 @@
 import AppError from '../errors/AppError.js';
+import { createHash } from 'node:crypto';
+import { idReferenciaComprobante } from '../validators/file.validator.js';
+import { asociarComprobante } from './comprobanteArchivo.service.js';
 
 const normalizarNombre = (valor) => {
   const excepciones = new Set(['de', 'del', 'la', 'las', 'los', 'y', 'e']);
@@ -356,22 +359,48 @@ export async function crearVentaPendienteChatbot(client, propuesta) {
   });
 }
 
-export async function crearVentaCliente(idUsuario, entrada) {
+export async function crearVentaCliente(idUsuario, entrada, claveSolicitada = null) {
+  const { lineas, pago, horaRecogida } = entrada;
+  const idArchivo = idReferenciaComprobante(pago.comprobante);
+  if (!idArchivo) throw new AppError('Se requiere un comprobante subido por esta cuenta.', 400, 'COMPROBANTE_REFERENCIA_INVALIDA');
+  const clave = claveSolicitada ? 'cliente:' + claveSolicitada : 'archivo:' + idArchivo;
+  const lineasCanonicas = lineas.map(l => [l.idProducto, l.tamano, l.cantidad])
+    .sort((a, b) => a[0] - b[0] || String(a[1]).localeCompare(String(b[1])) || a[2] - b[2]);
+  const hash = createHash('sha256').update(JSON.stringify([horaRecogida, lineasCanonicas, pago])).digest('hex');
   try {
-    const venta = await transaction(async (client) => {
+    const resultado = await transaction(async client => {
+      // resolverClienteToken bloquea la cuenta hasta finalizar la transacción.
       const idCliente = await resolverClienteToken(client, idUsuario);
-      return crearVentaEnTransaccion({ client, idCliente, ...entrada });
+      const { rows: [anterior] } = await client.query(`
+        SELECT checkout_hash, checkout_respuesta FROM tb_venta WHERE id_cliente = $1 AND checkout_clave = $2
+      `, [idCliente, clave]);
+      if (anterior) {
+        if (anterior.checkout_hash !== hash) {
+          throw new AppError('La clave ya se usó con datos diferentes.', 409, 'IDEMPOTENCIA_CONFLICTO');
+        }
+        return { venta: anterior.checkout_respuesta, repetida: true };
+      }
+
+      const venta = await crearVentaEnTransaccion({ client, idCliente, ...entrada });
+      await asociarComprobante(client, pago.comprobante, idUsuario, venta.id_venta);
+      await client.query(`
+        UPDATE tb_venta SET checkout_clave = $1, checkout_hash = $2, checkout_respuesta = $3
+         WHERE id_venta = $4
+      `, [clave, hash, JSON.stringify(venta), venta.id_venta]);
+      return { venta, repetida: false };
     });
-    void notificarEstadoPedido(venta.id_venta);
-    return venta;
+    if (!resultado.repetida) void notificarEstadoPedido(resultado.venta.id_venta);
+    return { ...resultado.venta, repetida: resultado.repetida };
   } catch (error) { throw mapearError(error); }
 }
 
-export async function crearVentaPanel(datosCliente, entrada) {
+export async function crearVentaPanel(datosCliente, entrada, idUsuario) {
   try {
     const venta = await transaction(async (client) => {
       const idCliente = await resolverOCrearClientePanel(client, datosCliente);
-      return crearVentaEnTransaccion({ client, idCliente, ...entrada, ventaPanel: true });
+      const venta = await crearVentaEnTransaccion({ client, idCliente, ...entrada, ventaPanel: true });
+      if (entrada.pago.comprobante) await asociarComprobante(client, entrada.pago.comprobante, idUsuario, venta.id_venta);
+      return venta;
     });
     void notificarEstadoPedido(venta.id_venta);
     return venta;
@@ -409,7 +438,10 @@ async function consultarResumenPagos(consultar, idVenta, titular) {
     en_revision: Number(resumen.en_revision),
     falta: Number(resumen.falta),
     saldo_a_favor: Number(resumen.saldo_a_favor),
-    pagos: resumen.pagos,
+    pagos: resumen.pagos.map(pago => ({
+      ...pago,
+      comprobante: idReferenciaComprobante(pago.comprobante) ? pago.comprobante : null,
+    })),
   };
 }
 
@@ -570,7 +602,7 @@ async function devolverInventarioVentaPanel(client, idVenta) {
  *    sus pagos como 'Rechazado'.
  * 3. cancela la orden de producción pendiente y devuelve el stock una sola vez.
  */
-export async function anularVenta(idVenta, datos) {
+export async function anularVenta(idVenta, datos, idUsuario) {
   try {
     const resultado = await transaction(async (client) => {
       const { rows } = await client.query(
@@ -593,6 +625,7 @@ export async function anularVenta(idVenta, datos) {
       }
 
       const motivo = validarMotivoAnulacion(datos.motivo);
+      if (datos.comprobante) await asociarComprobante(client, datos.comprobante, idUsuario, idVenta);
       const monto = Number(venta.monto);
       const montoReembolso = Math.round(monto * porcentajeReembolso(motivo) * 100) / 100;
 
@@ -982,6 +1015,7 @@ export async function subirComprobanteCliente(idUsuario, idVenta, datos) {
       }
       const { falta } = await consultarResumenPagos(client.query.bind(client), idVenta);
       if (falta === 0) throw new AppError('No puedes subir más comprobantes. La venta ya está pagada.', 409);
+      await asociarComprobante(client, datos.comprobante, idUsuario, idVenta);
       const { rows: [pago] } = await client.query(
         `INSERT INTO tb_pagos
            (id_venta, tipo, comprobante, cantidad_pagar, depositado, faltante, estado, monto_declarado)
@@ -1219,9 +1253,11 @@ export async function listarVentas({
     venta.detalles = (detallesPorVenta.get(String(venta.id_venta)) ?? []).map(
       ({ _id_venta: _id, ...detalle }) => detalle
     );
-    venta.pagos = (pagosPorVenta.get(String(venta.id_venta)) ?? []).map(
-      ({ _id_venta: _id, ...pago }) => pago
-    );
+    venta.pagos = (pagosPorVenta.get(String(venta.id_venta)) ?? []).map(({ _id_venta: _id, ...pago }) => {
+      if (incluirComprobantes && !idReferenciaComprobante(pago.comprobante)) pago.comprobante = null;
+      return pago;
+    });
+    if (!idReferenciaComprobante(venta.comprobante_anulacion)) venta.comprobante_anulacion = null;
     // Motivos por línea de la devolución (si la venta tiene una), en el mismo
     // formato que usa el panel y "Mis pedidos": { [índice de línea]: motivo }.
     if (venta.id_devolucion) {

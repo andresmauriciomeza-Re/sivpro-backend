@@ -105,7 +105,7 @@ test('solo el titular y el personal con lectura reciben las referencias de pago 
   const secretoAnterior = process.env.JWT_SECRET;
   const secreto = 'solo-fixture-consulta-pagos';
   process.env.JWT_SECRET = secreto;
-  const referencia = 'https://res.cloudinary.com/prueba/image/upload/comprobante.png';
+  const referencia = '/api/comprobantes/12345678-1234-1234-1234-123456789abc';
   const consultas = [];
 
   t.mock.method(pool, 'query', async (sql, params) => {

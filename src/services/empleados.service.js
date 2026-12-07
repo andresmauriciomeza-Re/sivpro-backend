@@ -238,7 +238,7 @@ export async function crearEmpleado(datos, actor) {
     await protegerContinuidadAdministrativa(client, antes);
     return { correo, cuentaConContrasena };
   }).catch((error) => {
-    if (error.code === '23505' && error.constraint === 'tb_usuarios_correo_key') {
+    if (error.code === '23505' && ['tb_usuarios_correo_key', 'ux_usuarios_correo_normalizado'].includes(error.constraint)) {
       throw new AppError(MENSAJE_CORREO_DE_OTRO, 409);
     }
     if (error.code === '23505' && error.constraint === 'tb_usuarios_pkey') {

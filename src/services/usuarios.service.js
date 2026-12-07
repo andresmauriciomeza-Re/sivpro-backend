@@ -165,7 +165,9 @@ export async function buscarClientesPorNombre(termino) {
 
 function mapearErrorCliente(error) {
   if (error.code === '23505') {
-    if (error.constraint === 'tb_usuarios_correo_key') return new AppError('Este correo ya está registrado.', 409);
+    if (['tb_usuarios_correo_key', 'ux_usuarios_correo_normalizado'].includes(error.constraint)) {
+      return new AppError('Este correo ya está registrado.', 409);
+    }
     if (error.constraint === 'tb_usuarios_pkey' || error.constraint === 'tb_cliente_id_usuario_key') return new AppError('Este documento ya está registrado.', 409);
     return new AppError('El cliente ya está registrado.', 409);
   }
@@ -200,6 +202,7 @@ export async function crearCliente(datos) {
 async function bloquearClienteGestionable(client, id) {
   const { rows: [usuario] } = await client.query(
     `SELECT u.estado, u.correo, u.telefono, (u.contrasena IS NOT NULL) AS tiene_contrasena, r.nombre AS rol,
+            (to_jsonb(u)->>'firebase_uid' IS NOT NULL OR to_jsonb(u)->>'google_subject' IS NOT NULL) AS tiene_google,
             EXISTS (SELECT 1 FROM tb_empleado e WHERE e.id_usuario = u.id_usuario) AS es_empleado
        FROM tb_usuarios u JOIN tb_roles r ON r.id_rol = u.id_rol
       WHERE u.id_usuario = $1 FOR UPDATE OF u`,
@@ -223,6 +226,10 @@ export async function editarCliente(id, datos) {
     await transaction(async (client) => {
       const { usuario } = await bloquearClienteGestionable(client, String(id));
       if (datos.correo == null && usuario.correo) throw new AppError('El correo es obligatorio para esta cuenta.', 400);
+      const correoActual = usuario.correo?.trim().toLowerCase() ?? null;
+      if ((usuario.tiene_contrasena || usuario.tiene_google) && datos.correo !== correoActual) {
+        throw new AppError('El titular debe verificar el cambio de correo.', 409, 'CAMBIO_CORREO_VERIFICACION_REQUERIDA');
+      }
       if (datos.telefono == null && usuario.telefono) throw new AppError('El teléfono es obligatorio para esta cuenta.', 400);
       const { rows: correoExistente } = await client.query(
         'SELECT 1 FROM tb_usuarios WHERE LOWER(BTRIM(correo)) = LOWER(BTRIM($1)) AND id_usuario <> $2',
@@ -245,7 +252,7 @@ export async function editarCliente(id, datos) {
       );
     });
   } catch (error) {
-    if (error.code === '23505' && error.constraint === 'tb_usuarios_correo_key') {
+    if (error.code === '23505' && ['tb_usuarios_correo_key', 'ux_usuarios_correo_normalizado'].includes(error.constraint)) {
       throw new AppError('Este correo ya está registrado en otra cuenta.', 409);
     }
     throw mapearErrorCliente(error);

@@ -1,19 +1,32 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import jwt from 'jsonwebtoken';
+import { readFileSync } from 'node:fs';
 import { pool } from '../src/config/db.js';
 import { verificarToken } from '../src/middlewares/auth.js';
 import { createHash, randomBytes } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import nodemailer from 'nodemailer';
 import { activarCuenta, obtenerDatosActivacion } from '../src/services/activacion.service.js';
-import { actualizarPerfilUsuario, login } from '../src/services/auth.service.js';
+import { actualizarPerfilUsuario, confirmarCambioCorreo, login, solicitarCambioCorreo } from '../src/services/auth.service.js';
 import { reenviarInvitacion } from '../src/services/empleados.service.js';
 import { procesarSolicitudRecuperacion, restablecerContrasena, verificarCodigoRecuperacion } from '../src/services/recuperacion.service.js';
 import { editarCliente } from '../src/services/usuarios.service.js';
 import { reenviarVerificacion, verificarCorreo } from '../src/services/verificacion.service.js';
 
 const SECRET = 'test-secret-session-invalidation';
+const destinosIntegracion = new Map([
+  ['aislado-3821', { base: 'sivpro_auth_3821_test', puerto: 55449 }],
+  ['aislado-3841', { base: 'sivpro_seguridad_3841_auth_prueba', puerto: 55450 }],
+]);
+const ajuste = destinosIntegracion.get(process.env.SIVPRO_AUTH_TEST_CLUSTER);
+function validarDestino() {
+  const destino = new URL(process.env.DATABASE_URL);
+  assert.equal(destino.hostname, '127.0.0.1');
+  assert.equal(destino.port, String(ajuste.puerto));
+  assert.equal(destino.pathname, '/' + ajuste.base);
+  return destino;
+}
 
 async function verificar(token, t, usuario) {
   const secretoAnterior = process.env.JWT_SECRET;
@@ -86,19 +99,16 @@ test('un token vencido responde con el código TOKEN_EXPIRADO', async (t) => {
 });
 
 test('PostgreSQL aislado: recuperación, verificación y activación', {
-  skip: process.env.SIVPRO_AUTH_TEST_CLUSTER !== 'aislado-3821',
-  timeout: 30_000,
+  skip: !ajuste,
+  timeout: 60_000,
 }, async (t) => {
-  const destino = new URL(process.env.DATABASE_URL);
-  assert.equal(destino.hostname, '127.0.0.1');
-  assert.equal(destino.port, '55449');
-  assert.equal(destino.pathname, '/sivpro_auth_3821_test');
+  validarDestino();
   t.after(() => pool.end());
   const { rows: [servidor] } = await pool.query(`
     SELECT current_database() AS base, host(inet_server_addr()) AS host, inet_server_port() AS puerto,
            to_regclass('public.tb_usuarios') AS usuarios
   `);
-  assert.deepEqual(servidor, { base: 'sivpro_auth_3821_test', host: '127.0.0.1', puerto: 55449, usuarios: null });
+  assert.deepEqual(servidor, { ...ajuste, host: '127.0.0.1', usuarios: null });
 
   await pool.query(`
     CREATE TABLE tb_roles (id_rol int PRIMARY KEY, nombre text NOT NULL, estado boolean NOT NULL DEFAULT TRUE);
@@ -107,7 +117,7 @@ test('PostgreSQL aislado: recuperación, verificación y activación', {
       nombre text NOT NULL, correo varchar(60) UNIQUE, telefono text, tipo_documento text,
       estado boolean NOT NULL DEFAULT TRUE, contrasena text, token_version int NOT NULL DEFAULT 0,
       token_activacion text UNIQUE, token_activacion_expira timestamptz,
-      codigo_recuperacion text, codigo_expira timestamptz
+      codigo_recuperacion text, codigo_expira timestamptz, firebase_uid text, google_subject text
     );
     CREATE TABLE tb_cliente (id_cliente int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
       id_usuario text UNIQUE REFERENCES tb_usuarios, estado boolean NOT NULL DEFAULT TRUE);
@@ -274,37 +284,117 @@ test('PostgreSQL aislado: recuperación, verificación y activación', {
     assert.deepEqual(await verificarCodigoRecuperacion(correo, codigoNuevo), { valido: true });
   });
 
-  await t.test('perfil y edición administrativa invalidan el código al cambiar el correo', async () => {
-    const perfil = await crearCuenta('perfil');
-    const cliente = await crearCuenta('cliente');
-    await actualizarPerfilUsuario('perfil', perfil, '3110000000');
-    assert.deepEqual(await verificarCodigoRecuperacion(perfil, codigo), { valido: true });
-    for (const [anterior, nuevo, aplicar] of [
-      [perfil, 'perfil-nuevo@example.test', (correo) => actualizarPerfilUsuario('perfil', correo, '3110000000')],
-      [cliente, 'cliente-nuevo@example.test', (correo) => editarCliente('cliente', { nombre: 'Persona Sintética', correo, telefono: '3110000000' })],
-    ]) {
-      await aplicar(nuevo);
-      for (const correo of [anterior, nuevo]) {
-        await assert.rejects(restablecerContrasena(correo, codigo, contrasenaNueva), esEstado(400));
-      }
-    }
-  });
-
-  await t.test('normalización, ambigüedad histórica y colisiones de escritura', async (subtest) => {
+  await t.test('normaliza el correo y rechaza cuentas históricas ambiguas', async () => {
     await crearCuenta('mixto', { correo: '  MIXTO@example.test  ' });
     assert.equal((await login('mixto@example.test', contrasena)).usuario.id, 'mixto');
     await crearCuenta('duplicado', { correo: 'mixto@example.test' });
     await assert.rejects(login('mixto@example.test', contrasena), esEstado(401));
     await assert.rejects(verificarCodigoRecuperacion('mixto@example.test', codigo), esEstado(400));
-    await crearCuenta('colision-a');
-    await crearCuenta('colision-b');
-    leerMismoOriginal(subtest, 'SELECT 1 FROM tb_usuarios WHERE LOWER(BTRIM(correo))');
-    const resultados = await Promise.allSettled([
-      actualizarPerfilUsuario('colision-a', 'colision@example.test', '3110000000'),
-      actualizarPerfilUsuario('colision-b', 'colision@example.test', '3110000000'),
-    ]);
-    assert.equal(resultados.filter((r) => r.status === 'fulfilled').length, 1);
-    assert.equal(resultados.find((r) => r.status === 'rejected').reason.statusCode, 409);
+    await pool.query("DELETE FROM tb_cliente WHERE id_usuario = 'duplicado'");
+    await pool.query("DELETE FROM tb_usuarios WHERE id_usuario = 'duplicado'");
+  });
+
+  await pool.query(readFileSync(new URL('../migrations/023_cambio_correo_verificado.up.sql', import.meta.url), 'utf8'));
+
+  function ultimoCodigo(correo) {
+    const mensaje = enviados.findLast(mail => mail.to === correo && mail.subject === 'Confirma tu nuevo correo en S.I.V.PRO');
+    const extraido = mensaje?.text.match(/\b\d{6}\b/)?.[0];
+    assert.ok(extraido, 'El SMTP simulado no recibió un código de cambio');
+    return extraido;
+  }
+
+  await t.test('el perfil cambia el teléfono y solo aplica un correo verificado', async () => {
+    const id = 'perfil';
+    const correo = await crearCuenta(id);
+    const nuevo = 'perfil-nuevo@example.test';
+    assert.equal((await actualizarPerfilUsuario(id, null, '3110000000')).telefono, '3110000000');
+    await assert.rejects(actualizarPerfilUsuario(id, nuevo, '3110000000'), { code: 'CAMBIO_CORREO_VERIFICACION_REQUERIDA' });
+    await assert.rejects(editarCliente(id, { nombre: 'Persona Sintética', correo: nuevo, telefono: '3110000000' }),
+      { code: 'CAMBIO_CORREO_VERIFICACION_REQUERIDA' });
+    await assert.rejects(solicitarCambioCorreo(id, 0, { correo: nuevo, contrasena: 'dato-incorrecto' }),
+      { code: 'CONTRASENA_ACTUAL_INVALIDA' });
+
+    const primero = await solicitarCambioCorreo(id, 0, { correo: nuevo, contrasena });
+    const codigoAnterior = ultimoCodigo(nuevo);
+    const segundo = await solicitarCambioCorreo(id, 0, { correo: nuevo, contrasena });
+    assert.equal(segundo.minutos_vigencia, 15);
+    assert.ok(primero.solicitud !== segundo.solicitud);
+    await assert.rejects(confirmarCambioCorreo(id, 0, { ...primero, codigo: codigoAnterior }), esEstado(400));
+    const previos = enviados.length;
+    await procesarSolicitudRecuperacion(nuevo);
+    assert.equal(enviados.length, previos);
+    assert.deepEqual(await verificarCodigoRecuperacion(correo, codigo), { valido: true });
+
+    await confirmarCambioCorreo(id, 0, { ...segundo, codigo: ultimoCodigo(nuevo) });
+    await assert.rejects(confirmarCambioCorreo(id, 0, { ...segundo, codigo: ultimoCodigo(nuevo) }), { code: 'SESION_INVALIDADA' });
+    for (const origen of ['contrasena', 'google']) assert.equal((await verificarSesion(origen, id)).code, 'SESION_INVALIDADA');
+    for (const direccion of [correo, nuevo]) await assert.rejects(verificarCodigoRecuperacion(direccion, codigo), esEstado(400));
+    assert.equal((await login(nuevo, contrasena)).usuario.id, id);
+  });
+
+  await t.test('una sola confirmación concurrente obtiene la dirección normalizada', async () => {
+    const nuevo = 'colision@example.test';
+    const ids = ['colision-a', 'colision-b'];
+    const desafios = [];
+    for (const id of ids) {
+      await crearCuenta(id);
+      const solicitud = await solicitarCambioCorreo(id, 0, { correo: nuevo, contrasena });
+      desafios.push({ ...solicitud, codigo: ultimoCodigo(nuevo) });
+    }
+    const resultados = await Promise.allSettled(ids.map((id, i) => confirmarCambioCorreo(id, 0, desafios[i])));
+    assert.equal(resultados.filter(r => r.status === 'fulfilled').length, 1);
+    assert.equal(resultados.find(r => r.status === 'rejected').reason.code, 'CORREO_DUPLICADO');
+    assert.equal((await pool.query('SELECT id_usuario FROM tb_usuarios WHERE lower(btrim(correo)) = $1', [nuevo])).rowCount, 1);
+  });
+
+  await t.test('caducidad de correo, límite persistente y protección del vínculo Google', async () => {
+    const id = 'correo-vencimiento';
+    await crearCuenta(id);
+    const correo = 'vencimiento-nuevo@example.test';
+    const solicitar = () => solicitarCambioCorreo(id, 0, { correo, contrasena });
+    const vencida = await solicitar();
+    await pool.query("UPDATE tb_usuarios SET correo_pendiente_vence = clock_timestamp() - interval '1 minute' WHERE id_usuario = $1", [id]);
+    await assert.rejects(confirmarCambioCorreo(id, 0, { ...vencida, codigo: ultimoCodigo(correo) }), esEstado(400));
+
+    const actual = await solicitar();
+    const codigoReal = ultimoCodigo(correo);
+    const incorrecto = codigoReal === '000000' ? '111111' : '000000';
+    for (let intento = 1; intento <= 5; intento++) {
+      await assert.rejects(confirmarCambioCorreo(id, 0, { ...actual, codigo: incorrecto }), esEstado(intento === 5 ? 429 : 400));
+    }
+    await assert.rejects(confirmarCambioCorreo(id, 0, { ...actual, codigo: codigoReal }), esEstado(429));
+    await pool.query("UPDATE tb_usuarios SET firebase_uid = 'uid-sintetico', google_subject = 'sub-sintetico' WHERE id_usuario = $1", [id]);
+    await assert.rejects(solicitar(), { code: 'CAMBIO_CORREO_GOOGLE_VINCULADO' });
+    await assert.rejects(confirmarCambioCorreo(id, 0, { ...actual, codigo: codigoReal }), { code: 'CAMBIO_CORREO_GOOGLE_VINCULADO' });
+    const nueva = 'Clave-Sintetica-Temporal-123';
+    await restablecerContrasena(id + '@example.test', codigo, nueva);
+    assert.equal((await login(id + '@example.test', nueva)).usuario.googleVinculado, true);
+    assert.equal((await verificarSesion('google', id)).code, 'SESION_INVALIDADA');
+  });
+
+  await t.test('la respuesta de recuperación es genérica y limita un reenvío inmediato', async () => {
+    const correo = await crearCuenta('recuperacion-http');
+    const { default: app } = await import('../src/app.js');
+    const servidor = app.listen(0, '127.0.0.1');
+    await new Promise(resolve => servidor.once('listening', resolve));
+    try {
+      const solicitar = correo => fetch('http://127.0.0.1:' + servidor.address().port + '/api/auth/recuperar/solicitar', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ correo }),
+      });
+      const previos = enviados.length;
+      const conocida = await solicitar(correo);
+      const desconocida = await solicitar('sin-registro-http@example.test');
+      assert.equal(conocida.status, 200);
+      assert.equal(desconocida.status, 200);
+      assert.deepEqual(await conocida.json(), await desconocida.json());
+      for (let i = 0; i < 100 && enviados.length === previos; i++) await new Promise(resolve => setTimeout(resolve, 25));
+      assert.equal(enviados.length, previos + 1);
+      assert.equal(enviados.at(-1).to, correo);
+      assert.equal((await solicitar(correo)).status, 429);
+    } finally {
+      servidor.closeAllConnections();
+      await new Promise(resolve => servidor.close(resolve));
+    }
   });
 
   await t.test('activación de empleado comprueba propósito y admite un único consumo', async () => {
@@ -351,17 +441,14 @@ test('PostgreSQL aislado: recuperación, verificación y activación', {
 });
 
 test('PostgreSQL aislado: gobierno de accesos y contratos', {
-  skip: process.env.SIVPRO_AUTH_TEST_CLUSTER !== 'aislado-3821',
+  skip: !ajuste,
   timeout: 30_000,
 }, async (t) => {
-  const destino = new URL(process.env.DATABASE_URL);
-  assert.equal(destino.hostname, '127.0.0.1');
-  assert.equal(destino.port, '55449');
-  assert.equal(destino.pathname, '/sivpro_auth_3821_test');
+  const destino = validarDestino();
   const { Pool } = (await import('pg')).default;
   const fixture = new Pool({ connectionString: destino.href, options: '-c search_path=gobierno_prueba,public' });
   const { rows: [servidor] } = await fixture.query('SELECT current_database() AS base, inet_server_port() AS puerto');
-  assert.deepEqual(servidor, { base: 'sivpro_auth_3821_test', puerto: 55449 });
+  assert.deepEqual(servidor, ajuste);
   // La suite de autenticación ejecutada antes cierra su pool. Los servicios
   // cargan el mismo objeto, por lo que sus consultas se redirigen a este fixture.
   t.mock.method(pool, 'connect', fixture.connect.bind(fixture));

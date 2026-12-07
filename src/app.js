@@ -73,9 +73,12 @@ const RECURSOS_CON_AVISO = new Map(
 RECURSOS_CON_AVISO.set('devoluciones', 'ventas');
 
 function recursoModificado(ruta) {
-  const [primero = '', segundo, tercero] = ruta.toLowerCase().split('/').filter(Boolean);
+  const [primero = '', segundo, tercero, cuarto] = ruta.toLowerCase().split('/').filter(Boolean);
   // De /auth solo la edición del propio perfil cambia datos que otros ven.
-  if (primero === 'auth') return segundo === 'perfil' ? { recurso: 'usuarios', id: null } : null;
+  if (primero === 'auth') {
+    const cambiaPerfil = segundo === 'perfil' && (!tercero || (tercero === 'correo' && cuarto === 'confirmar'));
+    return cambiaPerfil ? { recurso: 'usuarios', id: null } : null;
+  }
   if (primero === 'ventas' && tercero === 'tirilla') return null;
   const recurso = RECURSOS_CON_AVISO.get(primero);
   if (!recurso) return null;
@@ -93,6 +96,7 @@ app.use('/api', (req, res, next) => {
     if (cambio) {
       res.on('finish', () => {
         if (res.statusCode < 200 || res.statusCode >= 300) return;
+        if (res.locals?.omitirEvento) return;
         const ventas = res.locals?.ventasParaEventos;
         emitirCambios(ventas?.length ? ventas.map(id => ({ recurso: 'ventas', id })) : [cambio]);
       });

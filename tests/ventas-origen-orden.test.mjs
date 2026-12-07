@@ -23,6 +23,8 @@ test('ventas consecutivas del panel y pedidos de tienda crean OP sin escribir ve
     if (texto.includes('as es_personal')) return { rows: [{ id_usuario: '10001', es_personal: false }] };
     if (texto.includes('as cliente_estado')) return { rows: [{ id_usuario: '10001', rol: 'Cliente', id_cliente: 5, cliente_estado: true }] };
     if (texto.startsWith('select id_cliente, estado from tb_cliente')) return { rows: [{ id_cliente: 5, estado: true }] };
+    if (texto.startsWith('select checkout_hash,')) return { rows: [] };
+    if (texto.startsWith('update tb_comprobante_archivo') || texto.startsWith('update tb_venta set checkout_clave')) return { rowCount: 1 };
     if (texto.startsWith('select p.id_producto, p.id_categoria')) return { rows: [{ ...producto }] };
     if (texto.startsWith('insert into tb_venta')) {
       const venta = {
@@ -130,7 +132,7 @@ test('ventas consecutivas del panel y pedidos de tienda crean OP sin escribir ve
       assert.equal(venta.venta_local, true);
     }
     for (let i = 0; i < 2; i++) {
-      const venta = await crearVentaCliente('10001', { horaRecogida: null, lineas: [linea], pago: { tipo: 'Nequi', comprobante: 'comprobante', montoDeclarado: 400 } });
+      const venta = await crearVentaCliente('10001', { horaRecogida: null, lineas: [linea], pago: { tipo: 'Nequi', comprobante: '/api/comprobantes/12345678-1234-1234-1234-123456789abc', montoDeclarado: 400 } });
       assert.equal(venta.venta_local, false);
       await assert.rejects(obtenerResumenPagos(venta.id_venta, 'otro'), { statusCode: 404 });
       assert.equal((await obtenerResumenPagos(venta.id_venta, '10001')).en_revision, 400);
@@ -141,7 +143,7 @@ test('ventas consecutivas del panel y pedidos de tienda crean OP sin escribir ve
       await assert.rejects(confirmarPagoVenta(venta.id_venta, venta.pagos[0].id_pago, 400), { statusCode: 409 });
       await verificarVenta(venta.id_venta, { accion: 'monto_faltante' });
       assert.equal((await verificarVenta(venta.id_venta, { accion: 'monto_faltante' })).estado, 'En espera');
-      const carga = await subirComprobanteCliente('10001', venta.id_venta, { tipo: 'Nequi', comprobante: 'segundo' });
+      const carga = await subirComprobanteCliente('10001', venta.id_venta, { tipo: 'Nequi', comprobante: '/api/comprobantes/abcdef12-1234-1234-1234-123456789abc' });
       assert.equal(carga.estado, 'Por verificar');
       const resumen = await confirmarPagoVenta(venta.id_venta, carga.id_pago, 650);
       assert.equal(resumen.pagos.at(-1).monto_declarado, null);

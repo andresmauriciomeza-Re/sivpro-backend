@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { pool } from '../src/config/db.js';
 import { crearVentaCliente, obtenerVentaCliente } from '../src/services/ventas.service.js';
@@ -92,6 +93,8 @@ function crearBaseSimulada({ usuario, perfil = null }) {
           return { rows: [], rowCount: base.reactivacionesCliente ? 1 : 0 };
         }
 
+        if (consulta.startsWith('select checkout_hash,')) return { rows: [] };
+        if (consulta.startsWith('update tb_comprobante_archivo') || consulta.startsWith('update tb_venta set checkout_clave')) return { rowCount: 1 };
         if (consulta.includes('from tb_productos p')) {
           return {
             rows: [{
@@ -147,7 +150,7 @@ function prepararBase(t, opciones) {
 function entradaVenta() {
   return {
     lineas: [{ idProducto: 1, cantidad: 1, tamano: null }],
-    pago: { tipo: 'Nequi', comprobante: 'https://ejemplo.test/comprobante.png' },
+    pago: { tipo: 'Nequi', comprobante: '/api/comprobantes/' + randomUUID() },
   };
 }
 

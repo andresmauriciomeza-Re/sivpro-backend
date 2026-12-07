@@ -20,6 +20,7 @@ import {
   validarAnulacion,
   validarClientePanel,
   validarComprobante,
+  validarClaveIdempotencia,
   validarConfirmacionPago,
   validarCrearVenta,
   validarVerificacion,
@@ -35,8 +36,15 @@ function idNumerico(valor, recurso = 'venta') {
 export async function crearVentaClienteController(req, res, next) {
   try {
     const entrada = validarCrearVenta(req.body);
-    const venta = await crearVentaCliente(req.usuario.id, entrada);
-    res.locals.ventasParaEventos = [venta.id_venta];
+    const clave = validarClaveIdempotencia(req.get('Idempotency-Key'));
+    const { repetida, ...venta } = await crearVentaCliente(req.usuario.id, entrada, clave);
+    if (repetida) {
+      res.locals.omitirEvento = true;
+      res.set('Idempotency-Replayed', 'true');
+      if (res.get('Access-Control-Allow-Origin')) res.append('Access-Control-Expose-Headers', 'Idempotency-Replayed');
+    } else {
+      res.locals.ventasParaEventos = [venta.id_venta];
+    }
     res.status(201).json(venta);
   } catch (error) { next(error); }
 }
@@ -45,7 +53,7 @@ export async function crearVentaPanelController(req, res, next) {
   try {
     const cliente = validarClientePanel(req.body);
     const entrada = validarCrearVenta(req.body, { panel: true });
-    const venta = await crearVentaPanel(cliente, entrada);
+    const venta = await crearVentaPanel(cliente, entrada, req.usuario.id);
     res.locals.ventasParaEventos = [venta.id_venta];
     res.status(201).json(venta);
   } catch (error) { next(error); }
@@ -147,7 +155,7 @@ export async function adelantarVentaController(req, res, next) {
 
 export async function anularVentaController(req, res, next) {
   try {
-    const resultado = await anularVenta(idNumerico(req.params.id), validarAnulacion(req.body));
+    const resultado = await anularVenta(idNumerico(req.params.id), validarAnulacion(req.body), req.usuario.id);
     res.json(resultado);
   } catch (error) { next(error); }
 }

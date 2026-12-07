@@ -166,7 +166,7 @@ export function validarFormatoContrasena(contrasena) {
 }
 
 /**
- * PUT /auth/perfil: acepta SOLO correo y teléfono; cualquier otro campo del
+ * PUT /auth/perfil: actualiza el teléfono y acepta el correo vigente; otro campo del
  * body (nombre, documento, rol, estado, id…) se descarta al reescribir
  * req.body. El teléfono usa la MISMA regla única que el registro (solo
  * números, entre 7 y 15 dígitos), centralizada en MENSAJES/REGEX_TELEFONO.
@@ -174,7 +174,7 @@ export function validarFormatoContrasena(contrasena) {
 export function validarActualizacionPerfil(req, res, next) {
   const body = req.body || {};
 
-  const correo = validarFormatoCorreo(body.correo);
+  const correo = body.correo === undefined ? null : validarFormatoCorreo(body.correo);
 
   if (typeof body.telefono !== 'string') {
     throw new AppError('El teléfono es obligatorio.', 400);
@@ -185,6 +185,23 @@ export function validarActualizacionPerfil(req, res, next) {
   }
 
   req.body = { correo, telefono };
+  next();
+}
+
+export function validarSolicitudCambioCorreo(req, res, next) {
+  const { correo, contrasena } = req.body ?? {};
+  validarConfirmacion({ contrasena }, false, 'CAMBIO_CORREO_SOLICITUD_INVALIDA');
+  req.body = { correo: validarFormatoCorreo(correo), contrasena };
+  next();
+}
+
+export function validarConfirmacionCambioCorreo(req, res, next) {
+  const { solicitud, codigo } = req.body ?? {};
+  if (typeof solicitud !== 'string' || solicitud.length !== 64 || !/^[a-f0-9]+$/.test(solicitud) ||
+      typeof codigo !== 'string' || codigo.length !== 6 || !/^\d+$/.test(codigo)) {
+    throw new AppError('El código es incorrecto o venció.', 400, 'CAMBIO_CORREO_CODIGO_INVALIDO');
+  }
+  req.body = { solicitud, codigo };
   next();
 }
 
