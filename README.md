@@ -220,6 +220,17 @@ backend actualizado.
 
 El objeto `usuario` de ambos inicios de sesión y el perfil de `/api/auth/me` incluyen `googleVinculado` cuando es conocido. `true` indica que ambos identificadores están vinculados y `false` que ambos son nulos. Si falta alguna columna o la fila tiene un vínculo parcial, se omite el campo. La disponibilidad de Google Sign-In se controla por separado con `GOOGLE_SIGN_IN_ENABLED`. Las rutas de vinculación y desvinculación conservan sus respuestas `204` sin cuerpo. Si el esquema requerido no está listo, las rutas de Google habilitadas devuelven `503 AUTENTICACION_NO_DISPONIBLE`.
 
+#### Rechazos de `POST /api/auth/google`
+
+Primero se verifica el token (firma, revocación, proveedor `google.com` y correo verificado); si falla, la respuesta no depende de que exista una cuenta. Con el token verificado, el correo es de quien llama y el `403` indica el estado de su cuenta. El correo se compara sin distinguir mayúsculas.
+
+| `code` (todos `403`) | Causa | Qué puede hacer el cliente |
+| --- | --- | --- |
+| `GOOGLE_CUENTA_NO_REGISTRADA` | No hay cuenta con ese correo | Ofrecer `/api/auth/google/registro` |
+| `GOOGLE_CUENTA_SIN_VINCULAR` | La cuenta está activa y sin Google vinculado | Entrar con contraseña y vincular desde el perfil |
+| `CUENTA_PENDIENTE_ACTIVACION` | La cuenta aún no se ha activado | Revisar el correo de activación |
+| `ACCESO_GOOGLE_NO_HABILITADO` | Token de otro proveedor o sin correo verificado, cuenta o rol inactivo, identidad de Google distinta o ya usada en otra cuenta, y cualquier otro caso | Entrar con contraseña |
+
 #### `POST /api/auth/google/registro`
 
 Crea la cuenta de un cliente nuevo y devuelve la sesión, con el mismo cuerpo que `/api/auth/google`. Requiere `Authorization: Bearer <Firebase ID token>` y este cuerpo:

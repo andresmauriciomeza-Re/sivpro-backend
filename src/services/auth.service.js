@@ -337,14 +337,49 @@ export async function comprobarEsquemaGoogle() {
   if (esquema?.esquema_google_preparado !== true) throw identidadGoogleNoDisponible();
 }
 
-export function loginGoogle({ firebaseUid, googleSubject, correo }) {
+/** Por qué no entra una identidad de Google YA verificada. El correo es de quien
+ *  llama, así que puede saber el estado de su propia cuenta. */
+async function rechazoLoginGoogle({ firebaseUid, googleSubject, correo }) {
+  const noHabilitado = () => new AppError('El acceso con Google no está habilitado para esta identidad.', 403, 'ACCESO_GOOGLE_NO_HABILITADO');
+  const { rows } = await query(
+    `${CONSULTA_CUENTA_GOOGLE} WHERE LOWER(BTRIM(u.correo)) = LOWER(BTRIM($1)) LIMIT 2`,
+    [correo]
+  );
+  const [cuenta] = rows;
+  if (rows.length > 1 || (cuenta && (!cuenta.estado || !cuenta.rol_estado))) return noHabilitado();
+
+  const vinculoPropio = cuenta?.firebase_uid === firebaseUid && cuenta?.google_subject === googleSubject;
+  if (!vinculoPropio) {
+    // La cuenta tiene otro vínculo, o esta identidad ya pertenece a otra cuenta:
+    // ni registrarse ni vincular funcionaría.
+    if (cuenta && (cuenta.firebase_uid !== null || cuenta.google_subject !== null)) return noHabilitado();
+    const { rows: enUso } = await query(CONSULTA_IDENTIDAD_GOOGLE_EXISTE, [firebaseUid, googleSubject]);
+    if (enUso.length) return noHabilitado();
+  }
+
+  if (!cuenta) {
+    return new AppError('No hay una cuenta registrada con este correo.', 403, 'GOOGLE_CUENTA_NO_REGISTRADA');
+  }
+  if (cuenta.token_activacion) {
+    return new AppError(CUENTA_NO_ACTIVADA, 403, 'CUENTA_PENDIENTE_ACTIVACION');
+  }
+  if (vinculoPropio || !cuenta.contrasena) return noHabilitado();
+  return new AppError(
+    'Tu cuenta aún no está vinculada a Google. Inicia sesión con tu contraseña y vincúlala desde tu perfil.',
+    403,
+    'GOOGLE_CUENTA_SIN_VINCULAR'
+  );
+}
+
+export function loginGoogle(identidad) {
+  const { firebaseUid, googleSubject, correo } = identidad;
   return operarIdentidadGoogle(async () => {
     const { rows: [usuario] } = await query(
       `${CONSULTA_CUENTA_GOOGLE} WHERE u.firebase_uid = $1 AND u.google_subject = $2`,
       [firebaseUid, googleSubject]
     );
     if (!cuentaHabilitadaParaGoogle(usuario) || usuario.correo?.trim().toLowerCase() !== correo) {
-      throw new AppError('El acceso con Google no está habilitado para esta identidad.', 403, 'ACCESO_GOOGLE_NO_HABILITADO');
+      throw await rechazoLoginGoogle(identidad);
     }
     // El JWT conserva la versión leída junto al vínculo. Una desvinculación
     // concurrente incrementa esa versión e impide usar la sesión resultante.
