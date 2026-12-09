@@ -25,6 +25,7 @@ import eventosRouter from './routes/eventos.routes.js';
 import chatbotRouter from './routes/chatbot.routes.js';
 import { limitarTiempoChatbot } from './controllers/chatbot.controller.js';
 import { emitirCambios } from './services/eventos.service.js';
+import { notificarInsumosCriticosPush } from './services/notificacionesPush.service.js';
 
 const app = express();
 
@@ -71,6 +72,13 @@ const RECURSOS_CON_AVISO = new Map(
   ].map((recurso) => [recurso, recurso])
 );
 RECURSOS_CON_AVISO.set('devoluciones', 'ventas');
+const RECURSOS_QUE_PUEDEN_CAMBIAR_STOCK = new Set([
+  'insumos',
+  'ventas',
+  'compras',
+  'ordenes-produccion',
+  'productos-no-conformes',
+]);
 
 function recursoModificado(ruta) {
   const [primero = '', segundo, tercero, cuarto] = ruta.toLowerCase().split('/').filter(Boolean);
@@ -96,9 +104,14 @@ app.use('/api', (req, res, next) => {
     if (cambio) {
       res.on('finish', () => {
         if (res.statusCode < 200 || res.statusCode >= 300) return;
-        if (res.locals?.omitirEvento) return;
-        const ventas = res.locals?.ventasParaEventos;
-        emitirCambios(ventas?.length ? ventas.map(id => ({ recurso: 'ventas', id })) : [cambio]);
+        if (!res.locals?.omitirEvento) {
+          const ventas = res.locals?.ventasParaEventos;
+          emitirCambios(ventas?.length ? ventas.map(id => ({ recurso: 'ventas', id })) : [cambio]);
+        }
+        const recurso = req.path.toLowerCase().split('/').filter(Boolean)[0];
+        if (RECURSOS_QUE_PUEDEN_CAMBIAR_STOCK.has(recurso)) {
+          void notificarInsumosCriticosPush();
+        }
       });
     }
   }

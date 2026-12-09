@@ -32,6 +32,14 @@ import {
 } from '../validators/auth.validator.js';
 import { verificarToken } from '../middlewares/auth.js';
 import {
+  desvincularDispositivoFcmController,
+  registrarDispositivoFcmController,
+} from '../controllers/dispositivosPush.controller.js';
+import {
+  validarDesvinculacionDispositivoFcm,
+  validarRegistroDispositivoFcm,
+} from '../validators/dispositivosPush.validator.js';
+import {
   actualizarPerfil,
   confirmarCambioCorreoControlador,
   solicitarCambioCorreoControlador,
@@ -100,6 +108,18 @@ router.post(
   revocarSesiones
 );
 router.get('/auth/me', verificarToken, obtenerPerfil);
+router.post(
+  '/auth/dispositivos/fcm',
+  verificarToken,
+  validarRegistroDispositivoFcm,
+  registrarDispositivoFcmController,
+);
+router.post(
+  '/auth/dispositivos/fcm/desvincular',
+  verificarToken,
+  validarDesvinculacionDispositivoFcm,
+  desvincularDispositivoFcmController,
+);
 router.put(
   '/auth/perfil',
   verificarToken,

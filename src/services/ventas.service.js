@@ -14,6 +14,10 @@ import normalizarCategoria from '../utils/normalizarCategoria.js';
 import { contratoVigenteSql } from '../utils/contratacion.js';
 import { enviarAvisoMontoFaltante } from './mail.service.js';
 import { notificarEstadoPedido } from './pedidoEmail.service.js';
+import {
+  notificarClientePush,
+  notificarPersonalPush,
+} from './notificacionesPush.service.js';
 import { estadoClientePedido } from '../utils/estadoPedidoCliente.js';
 import { crearOrdenProduccion, cancelarOrdenProduccionDeVenta } from './ordenProduccion.service.js';
 import { validarMotivoRechazo, validarMotivoAnulacion, validarResolverDevolucion } from '../validators/ventas.validator.js';
@@ -389,7 +393,19 @@ export async function crearVentaCliente(idUsuario, entrada, claveSolicitada = nu
       `, [clave, hash, JSON.stringify(venta), venta.id_venta]);
       return { venta, repetida: false };
     });
-    if (!resultado.repetida) void notificarEstadoPedido(resultado.venta.id_venta);
+    if (!resultado.repetida) {
+      const idVenta = resultado.venta.id_venta;
+      void notificarEstadoPedido(idVenta);
+      void notificarPersonalPush('Ventas', 'Ventas', {
+        eventId: `pedido-nuevo:${idVenta}`,
+        tag: `pedido:${idVenta}`,
+        type: 'pedido_nuevo',
+        title: 'Nuevo pedido',
+        body: `Recibiste el pedido #${idVenta}.`,
+        orderId: String(idVenta),
+        state: 'Por verificar',
+      });
+    }
     return { ...resultado.venta, repetida: resultado.repetida };
   } catch (error) { throw mapearError(error); }
 }
@@ -451,7 +467,7 @@ export function obtenerResumenPagos(idVenta, titular) {
 
 export async function confirmarPagoVenta(idVenta, idPago, montoConfirmado) {
   try {
-    return await transaction(async (client) => {
+    const resumen = await transaction(async (client) => {
       const { rows: [venta] } = await client.query(
         'SELECT estado FROM tb_venta WHERE id_venta = $1 FOR UPDATE',
         [idVenta]
@@ -479,6 +495,16 @@ export async function confirmarPagoVenta(idVenta, idPago, montoConfirmado) {
       );
       return resumen;
     });
+    void notificarClientePush(idVenta, {
+      eventId: `pago-verificado:${idPago}`,
+      tag: `pedido:${idVenta}`,
+      type: 'pago_verificado',
+      title: 'Pago verificado',
+      body: `Confirmamos el pago del pedido #${idVenta}.`,
+      orderId: String(idVenta),
+      state: 'Verificado',
+    });
+    return resumen;
   } catch (error) { throw mapearError(error); }
 }
 
@@ -750,6 +776,15 @@ export async function cancelarVentaCliente(idVenta, idUsuario) {
       return { ...actualizada[0], id_orden_produccion_cancelada: idOrdenCancelada };
     });
     void notificarEstadoPedido(idVenta);
+    void notificarPersonalPush('Ventas', 'Ventas', {
+      eventId: `pedido-cancelado-cliente:${idVenta}`,
+      tag: `pedido:${idVenta}`,
+      type: 'pedido_cancelado_cliente',
+      title: 'Pedido cancelado por el cliente',
+      body: `El cliente canceló el pedido #${idVenta}.`,
+      orderId: String(idVenta),
+      state: 'Anulado',
+    });
     return resultado;
   } catch (error) { throw mapearError(error); }
 }
