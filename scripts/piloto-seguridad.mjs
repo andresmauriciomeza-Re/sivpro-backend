@@ -368,7 +368,7 @@ async function sembrarComprasYFicha(cliente, datos, productos, ahora) {
 
   const proveedor = {
     nombre: 'Proveedor Piloto', tipo_persona: 'Natural', nit: '99008441', tipo_documento: 'CC',
-    numero_documento: '99008441', asesor_comercial: 'Contacto sintético', telefono: '3000000000',
+    numero_documento: '99008441', telefono: '3000000000',
     email: 'proveedor-3844@example.test', direccion: 'Dirección de ensayo',
   };
   const id_proveedor = await importarFila(cliente, 'tb_proveedores', { nit: proveedor.nit }, 'id_proveedor', proveedor);

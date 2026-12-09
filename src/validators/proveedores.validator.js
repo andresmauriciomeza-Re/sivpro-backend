@@ -141,19 +141,12 @@ export function validarCrearProveedor(body, opciones = {}) {
   const entrada = body || {};
   const tipo_persona = validarTipoPersona(entrada.tipo_persona);
   const nombre = texto(entrada.nombre, 'nombre', 100);
-  const asesorRaw = opcional(entrada.asesor_comercial);
-  const asesor_comercial =
-    tipo_persona === 'Natural' && !asesorRaw
-      ? nombre.slice(0, 50)
-      : texto(entrada.asesor_comercial, 'asesor_comercial', 50);
-
   const datos = {
     tipo_persona,
     nit: '',
     dv: null,
     nombre,
     nombre_comercial: null,
-    asesor_comercial,
     telefono: validarTelefono(entrada.telefono, 'telefono', 20, 7),
     contacto_telefono_fijo: null,
     email: validarCorreo(entrada.email, 'email'),
@@ -187,8 +180,6 @@ export function validarCrearProveedor(body, opciones = {}) {
     datos.rep_legal_nombre = campoNoAplicable(entrada.rep_legal_nombre, 'rep_legal_nombre');
     datos.rep_legal_tipo_doc = campoNoAplicable(entrada.rep_legal_tipo_doc, 'rep_legal_tipo_doc');
     datos.rep_legal_num_doc = campoNoAplicable(entrada.rep_legal_num_doc, 'rep_legal_num_doc');
-    datos.rep_legal_telefono = campoNoAplicable(entrada.rep_legal_telefono, 'rep_legal_telefono');
-    datos.rep_legal_email = campoNoAplicable(entrada.rep_legal_email, 'rep_legal_email');
   } else {
     if (!opciones.omitirCalculoNit) {
       const resuelto = resolverNitJuridica(entrada.nit, entrada.dv);
@@ -222,8 +213,6 @@ export function validarCrearProveedor(body, opciones = {}) {
     }
     datos.rep_legal_tipo_doc = tipoRep;
     datos.rep_legal_num_doc = validarDigitos(entrada.rep_legal_num_doc, 'rep_legal_num_doc', 15, 5);
-    datos.rep_legal_telefono = validarTelefono(entrada.rep_legal_telefono, 'rep_legal_telefono', 20, 7);
-    datos.rep_legal_email = validarCorreo(entrada.rep_legal_email, 'rep_legal_email');
   }
   return datos;
 }
