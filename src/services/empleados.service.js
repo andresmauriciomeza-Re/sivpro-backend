@@ -464,8 +464,8 @@ async function prepararCambioEmpleado(client, actor, idEmpleado) {
   return { empleado, autoridad, antes: await medirContinuidadAdministrativa(client) };
 }
 
-async function cerrarCambioEmpleado(client, empleado, antes) {
-  await client.query('UPDATE tb_usuarios SET token_version = token_version + 1 WHERE id_usuario = $1', [empleado.id_usuario]);
+async function finalizarCambioEmpleado(client, antes) {
+  // El token conserva la sesión: permisos y rol efectivo se recalculan por petición.
   await protegerContinuidadAdministrativa(client, antes);
 }
 
@@ -570,7 +570,7 @@ export async function editarEmpleado(idEmpleado, datos, actor) {
       [fechaFinal, contrato.id_contrato]
     );
     if (idsCargos) await reemplazarRoles(client, contrato.id_contrato, [rolCliente, ...idsCargos]);
-    await cerrarCambioEmpleado(client, empleado, antes);
+    await finalizarCambioEmpleado(client, antes);
   });
 
   return { mensaje: 'Empleado actualizado.', correoEnviado: null };
@@ -593,7 +593,7 @@ export async function cambiarEstadoEmpleado(idEmpleado, estado, actor) {
     }
     if (estado !== empleado.estado) {
       await client.query('UPDATE tb_empleado SET estado = $1 WHERE id_empleado = $2', [estado, idEmpleado]);
-      await cerrarCambioEmpleado(client, empleado, antes);
+      await finalizarCambioEmpleado(client, antes);
     }
     return { mensaje: estado ? 'Empleado activado.' : 'Empleado desactivado.' };
   });
@@ -617,7 +617,7 @@ export async function crearContratacion(idEmpleado, datos, actor) {
       rolCliente,
     });
     await client.query('UPDATE tb_empleado SET estado = $1 WHERE id_empleado = $2', [datos.estado, idEmpleado]);
-    await cerrarCambioEmpleado(client, empleado, antes);
+    await finalizarCambioEmpleado(client, antes);
   });
 
   return { mensaje: 'Nueva contratación registrada.' };
