@@ -6,7 +6,7 @@ import jwt from 'jsonwebtoken';
 import app from '../src/app.js';
 import { pool } from '../src/config/db.js';
 import { avanzarAutomaticamente } from '../src/services/avanceAutomatico.service.js';
-import { contarConexiones, emitirCambio, emitirCambios, MAX_CONEXIONES_GLOBALES, RELACIONES, registrarConexion } from '../src/services/eventos.service.js';
+import { admiteConexion, contarConexiones, emitirCambio, emitirCambios, MAX_CONEXIONES_GLOBALES, RELACIONES, registrarConexion } from '../src/services/eventos.service.js';
 
 const SECRET = 'test-secret-eventos';
 const LECTURAS = [
@@ -76,11 +76,11 @@ const cambios = (texto) =>
   [...texto.matchAll(/event: cambio\ndata: (.*)\n\n/g)].map(([, datos]) => JSON.parse(datos));
 
 // Respuesta mínima para observar lo que se emite sin abrir una conexión.
-function oyente(t, idUsuario = 'oyente') {
+function oyente(t, idUsuario = 'oyente', permisos = LECTURAS) {
   const consulta = pool.query.bind(pool);
   t.mock.method(pool, 'query', async (sql, params) => {
     if (sql.includes('propietarios AS')) {
-      return { rows: params[0].map(id_usuario => ({ id_usuario, token_version: 0, permisos: LECTURAS })) };
+      return { rows: params[0].map(id_usuario => ({ id_usuario, token_version: 0, permisos })) };
     }
     return consulta(sql, params);
   });
@@ -188,7 +188,10 @@ test('el recurso y el id salen de la ruta, sin documentos ni rutas excluidas', a
     observador.texto = '';
     simular(metodo, ruta, estado);
     await esperarLote();
-    return cambios(observador.texto).slice(0, 1).map(({ recurso, id }) => [recurso, id]);
+    return cambios(observador.texto)
+      .filter(({ recurso }) => recurso !== 'permisos')
+      .slice(0, 1)
+      .map(({ recurso, id }) => [recurso, id]);
   };
 
   assert.deepEqual(await emitido('PATCH', '/ventas/81/estado'), [['ventas', '81']]);
@@ -218,6 +221,37 @@ test('la sexta conexión de un usuario cierra la más vieja', async (t) => {
   await esperarLote();
   const porCambio = 1 + RELACIONES.ventas.length;
   assert.deepEqual(abiertas.map((res) => cambios(res.texto).length), [0, ...Array(5).fill(porCambio)]);
+});
+
+test('los cambios de roles notifican refresco de permisos sin filtrar recursos', async (t) => {
+  const observador = oyente(t, 'sin-permisos', []);
+  emitirCambio('roles', 3);
+  await esperarLote();
+  assert.deepEqual(cambios(observador.texto).map(({ recurso, id }) => [recurso, id]), [['permisos', null]]);
+});
+
+test('la admisión respeta simultáneamente los límites global y por usuario', async (t) => {
+  await esperar(() => contarConexiones() === 0);
+  const cierres = [];
+  for (let usuario = 0; usuario < MAX_CONEXIONES_GLOBALES / 5; usuario += 1) {
+    for (let conexion = 0; conexion < 5; conexion += 1) {
+      const res = Object.assign(new EventEmitter(), {
+        writableEnded: false,
+        destroyed: false,
+        write() { return true; },
+        end() { this.writableEnded = true; },
+      });
+      cierres.push(registrarConexion(`capacidad-${usuario}`, res, {
+        version: 0,
+        expira: Date.now() + 60_000,
+      }));
+    }
+  }
+  assert.equal(contarConexiones(), MAX_CONEXIONES_GLOBALES);
+  assert.equal(admiteConexion('nuevo-usuario'), false);
+  assert.equal(admiteConexion('capacidad-0'), false);
+  for (const cerrar of cierres) cerrar();
+  assert.equal(contarConexiones(), 0);
 });
 
 test('el avance automático solo avisa cuando cambia algún estado', async (t) => {

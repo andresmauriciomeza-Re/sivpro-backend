@@ -55,7 +55,8 @@ let pendientes = new Map();
 let requiereLatido = false;
 
 export function admiteConexion(idUsuario) {
-  return total < MAX_CONEXIONES_GLOBALES || conexiones.get(String(idUsuario))?.size === MAX_CONEXIONES_POR_USUARIO;
+  return total < MAX_CONEXIONES_GLOBALES &&
+    (conexiones.get(String(idUsuario))?.size ?? 0) < MAX_CONEXIONES_POR_USUARIO;
 }
 
 export function emitirCambios(cambios) {
@@ -121,6 +122,10 @@ function distribuir(conexion, cuenta, cambios, mensajes, ts, enviarLatido) {
   if (!cuenta || Number(cuenta.token_version) !== conexion.version || Date.now() >= conexion.expira) {
     conexion.cerrar(true);
     return;
+  }
+
+  if (['roles', 'empleados', 'usuarios'].some(recurso => cambios.has(recurso))) {
+    conexion.enviar('cambio', { recurso: 'permisos', id: null, ts });
   }
 
   const esCliente = [cuenta.rol, conexion.rolInicial]
