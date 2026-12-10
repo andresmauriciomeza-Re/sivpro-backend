@@ -3,6 +3,7 @@ import { transaction } from '../config/db.js';
 import { ejecutarLectura } from './chatbotLectura.service.js';
 import { crearVentaPendienteChatbot } from './ventas.service.js';
 import { limpiarBorrador } from './chatbotConversacion.service.js';
+import { notificarPersonalWeb } from './notificacionesWeb.service.js';
 
 async function recuperarConfirmacion(leer, { actor, conversationId, proposalId, clave }) {
   const [recibo] = await leer(
@@ -88,6 +89,16 @@ export async function confirmarPropuesta(identidad, obtenerConversacion, signal)
       return { recibo, repetida: false };
     });
     limpiarBorrador(conversacion);
+    if (!resultado.repetida) {
+      void notificarPersonalWeb({
+        modulo: 'Ventas',
+        titulo: 'Nuevo pedido',
+        mensaje: `Recibiste el pedido #${resultado.recibo.ventaId}.`,
+        tipo: 'pedido_nuevo',
+        referencia: resultado.recibo.ventaId,
+        claveEvento: `pedido-nuevo:${resultado.recibo.ventaId}`,
+      });
+    }
     return resultado;
   } catch (error) {
     if (error instanceof AppError) {

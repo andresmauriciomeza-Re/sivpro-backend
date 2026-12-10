@@ -1,29 +1,41 @@
 import { applicationDefault, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+import { getMessaging } from 'firebase-admin/messaging';
 import AppError from '../errors/AppError.js';
 
 const PROYECTO = 'sivpro-77efe';
 const EMISOR = `https://securetoken.google.com/${PROYECTO}`;
 const MAX_ANTIGUEDAD_AUTENTICACION = 5 * 60;
 
+let firebaseApp;
 let auth;
 
 export function googleSignInHabilitado() {
   return process.env.GOOGLE_SIGN_IN_ENABLED === 'true';
 }
 
-export function obtenerAuthFirebase() {
+export function obtenerAppFirebase() {
   if (process.env.FIREBASE_PROJECT_ID !== PROYECTO || process.env.FIREBASE_AUTH_EMULATOR_HOST) {
     throw new AppError('Google Sign-In no está disponible.', 503, 'FIREBASE_NO_DISPONIBLE');
   }
 
   // ADC resuelve la ruta explícita o la ubicación predeterminada del entorno.
-  auth ??= getAuth(initializeApp({
+  firebaseApp ??= initializeApp({
     credential: applicationDefault(),
     projectId: PROYECTO,
-  }, 'sivpro-google'));
+  }, 'sivpro-google');
+
+  return firebaseApp;
+}
+
+export function obtenerAuthFirebase() {
+  auth ??= getAuth(obtenerAppFirebase());
 
   return auth;
+}
+
+export function obtenerMessagingFirebase() {
+  return getMessaging(obtenerAppFirebase());
 }
 
 function errorTokenFirebase(error) {

@@ -14,6 +14,11 @@ import normalizarCategoria from '../utils/normalizarCategoria.js';
 import { contratoVigenteSql } from '../utils/contratacion.js';
 import { enviarAvisoMontoFaltante } from './mail.service.js';
 import { notificarEstadoPedido } from './pedidoEmail.service.js';
+import {
+  notificarClientePush,
+  notificarPersonalPush,
+} from './notificacionesPush.service.js';
+import { notificarPersonalWeb } from './notificacionesWeb.service.js';
 import { estadoClientePedido } from '../utils/estadoPedidoCliente.js';
 import { crearOrdenProduccion, cancelarOrdenProduccionDeVenta } from './ordenProduccion.service.js';
 import { validarMotivoRechazo, validarMotivoAnulacion, validarResolverDevolucion } from '../validators/ventas.validator.js';
@@ -389,7 +394,27 @@ export async function crearVentaCliente(idUsuario, entrada, claveSolicitada = nu
       `, [clave, hash, JSON.stringify(venta), venta.id_venta]);
       return { venta, repetida: false };
     });
-    if (!resultado.repetida) void notificarEstadoPedido(resultado.venta.id_venta);
+    if (!resultado.repetida) {
+      const idVenta = resultado.venta.id_venta;
+      void notificarEstadoPedido(idVenta);
+      void notificarPersonalPush('Ventas', 'Ventas', {
+        eventId: `pedido-nuevo:${idVenta}`,
+        tag: `pedido:${idVenta}`,
+        type: 'pedido_nuevo',
+        title: 'Nuevo pedido',
+        body: `Recibiste el pedido #${idVenta}.`,
+        orderId: String(idVenta),
+        state: 'Por verificar',
+      });
+      void notificarPersonalWeb({
+        modulo: 'Ventas',
+        titulo: 'Nuevo pedido',
+        mensaje: `Recibiste el pedido #${idVenta}.`,
+        tipo: 'pedido_nuevo',
+        referencia: idVenta,
+        claveEvento: `pedido-nuevo:${idVenta}`,
+      });
+    }
     return { ...resultado.venta, repetida: resultado.repetida };
   } catch (error) { throw mapearError(error); }
 }
@@ -403,6 +428,14 @@ export async function crearVentaPanel(datosCliente, entrada, idUsuario) {
       return venta;
     });
     void notificarEstadoPedido(venta.id_venta);
+    void notificarPersonalWeb({
+      modulo: 'Ventas',
+      titulo: 'Nueva venta',
+      mensaje: `Se registró la venta #${venta.id_venta}.`,
+      tipo: 'venta_nueva',
+      referencia: venta.id_venta,
+      claveEvento: `venta-panel:${venta.id_venta}`,
+    });
     return venta;
   } catch (error) { throw mapearError(error); }
 }
@@ -451,7 +484,7 @@ export function obtenerResumenPagos(idVenta, titular) {
 
 export async function confirmarPagoVenta(idVenta, idPago, montoConfirmado) {
   try {
-    return await transaction(async (client) => {
+    const resumen = await transaction(async (client) => {
       const { rows: [venta] } = await client.query(
         'SELECT estado FROM tb_venta WHERE id_venta = $1 FOR UPDATE',
         [idVenta]
@@ -479,6 +512,16 @@ export async function confirmarPagoVenta(idVenta, idPago, montoConfirmado) {
       );
       return resumen;
     });
+    void notificarClientePush(idVenta, {
+      eventId: `pago-verificado:${idPago}`,
+      tag: `pedido:${idVenta}`,
+      type: 'pago_verificado',
+      title: 'Pago verificado',
+      body: `Confirmamos el pago del pedido #${idVenta}.`,
+      orderId: String(idVenta),
+      state: 'Verificado',
+    });
+    return resumen;
   } catch (error) { throw mapearError(error); }
 }
 
@@ -553,6 +596,16 @@ export async function verificarVenta(idVenta, datos) {
     if (emailPendiente) void enviarAvisoMontoFaltante(emailPendiente);
     if (datos.accion === 'aceptar' || datos.accion === 'rechazar') {
       void notificarEstadoPedido(idVenta);
+      void notificarPersonalWeb({
+        modulo: 'Ventas',
+        titulo: datos.accion === 'rechazar' ? 'Pedido cancelado' : 'Pedido actualizado',
+        mensaje: datos.accion === 'rechazar'
+          ? `Se rechazó el pedido #${idVenta}.`
+          : `El pedido #${idVenta} fue confirmado.`,
+        tipo: datos.accion === 'rechazar' ? 'pedido_cancelado' : 'pedido_cambio',
+        referencia: idVenta,
+        claveEvento: `pedido-${datos.accion}:${idVenta}:${resultado.fecha_estado}`,
+      });
     }
     return resultado;
   } catch (error) { throw mapearError(error); }
@@ -683,6 +736,14 @@ export async function anularVenta(idVenta, datos, idUsuario) {
       return { ...actualizada[0], id_orden_produccion_cancelada: idOrdenCancelada };
     });
     void notificarEstadoPedido(idVenta);
+    void notificarPersonalWeb({
+      modulo: 'Ventas',
+      titulo: 'Pedido cancelado',
+      mensaje: `Se canceló el pedido #${idVenta}.`,
+      tipo: 'pedido_cancelado',
+      referencia: idVenta,
+      claveEvento: `pedido-cancelado-admin:${idVenta}:${resultado.fecha_estado}`,
+    });
     return resultado;
   } catch (error) { throw mapearError(error); }
 }
@@ -750,6 +811,23 @@ export async function cancelarVentaCliente(idVenta, idUsuario) {
       return { ...actualizada[0], id_orden_produccion_cancelada: idOrdenCancelada };
     });
     void notificarEstadoPedido(idVenta);
+    void notificarPersonalPush('Ventas', 'Ventas', {
+      eventId: `pedido-cancelado-cliente:${idVenta}`,
+      tag: `pedido:${idVenta}`,
+      type: 'pedido_cancelado_cliente',
+      title: 'Pedido cancelado por el cliente',
+      body: `El cliente canceló el pedido #${idVenta}.`,
+      orderId: String(idVenta),
+      state: 'Anulado',
+    });
+    void notificarPersonalWeb({
+      modulo: 'Ventas',
+      titulo: 'Pedido cancelado',
+      mensaje: `El cliente canceló el pedido #${idVenta}.`,
+      tipo: 'pedido_cancelado',
+      referencia: idVenta,
+      claveEvento: `pedido-cancelado-cliente:${idVenta}`,
+    });
     return resultado;
   } catch (error) { throw mapearError(error); }
 }
@@ -1066,6 +1144,14 @@ export async function adelantarVenta(idVenta) {
       return rows[0];
     });
     void notificarEstadoPedido(idVenta, 'Completado');
+    void notificarPersonalWeb({
+      modulo: 'Ventas',
+      titulo: 'Pedido actualizado',
+      mensaje: `El pedido #${idVenta} fue completado.`,
+      tipo: 'pedido_cambio',
+      referencia: idVenta,
+      claveEvento: `pedido-entregado:${idVenta}:${venta.fecha_estado_local}`,
+    });
     return venta;
   } catch (error) { throw mapearError(error); }
 }
@@ -1115,6 +1201,16 @@ export async function marcarVentaLista(idVenta) {
       return { orden: null, pedidoListoId: null };
     });
     if (!orden) void notificarEstadoPedido(idVenta, 'Completado');
+    if (pedidoListoId != null) {
+      void notificarPersonalWeb({
+        modulo: 'Ventas',
+        titulo: 'Pedido listo',
+        mensaje: `El pedido #${pedidoListoId} está listo para entregar.`,
+        tipo: 'pedido_cambio',
+        referencia: pedidoListoId,
+        claveEvento: `pedido-listo:${pedidoListoId}`,
+      });
+    }
     await avanzarAutomaticamente({ pedidoListoId });
     const { rows } = await query(
       `SELECT estado, venta_local FROM tb_venta WHERE id_venta = $1::int`,

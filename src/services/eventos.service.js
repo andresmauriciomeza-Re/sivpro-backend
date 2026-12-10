@@ -76,6 +76,15 @@ export function emitirCambio(recurso, id = null) {
   emitirCambios([{ recurso, id }]);
 }
 
+export function emitirNotificacion(idUsuario) {
+  const propias = conexiones.get(String(idUsuario));
+  if (!propias) return;
+  const ts = Date.now();
+  for (const conexion of propias) {
+    if (!conexion.cerrada) conexion.enviar('cambio', { recurso: 'notificaciones', id: null, ts });
+  }
+}
+
 function programarDespacho() {
   if (!total || enCurso || despacho || (!pendientes.size && !requiereLatido)) return;
   despacho = setTimeout(() => {
