@@ -4,6 +4,7 @@ import { calcularRequeridosProduccion, fechaHoraBogota } from '../utils/producci
 import { validarFechaLimitePedido } from '../utils/fechaLimitePedido.js';
 import { validarInsumosActivos } from '../utils/validarInsumosActivos.js';
 import { notificarEstadoPedido } from './pedidoEmail.service.js';
+import { notificarPersonalWeb } from './notificacionesWeb.service.js';
 import { PORCIONES_TAMANO, MINUTOS_CALENTAMIENTO_PEDIDO, minutosValidosPedido, finPedidoSql, cierreManualPedidoSql } from '../config/produccion.js';
 import normalizarCategoria from '../utils/normalizarCategoria.js';
 import { validarTamanoPizzaPreparacion } from '../validators/ordenesProduccion.validator.js';
@@ -1030,6 +1031,16 @@ export async function iniciarOrdenProduccion(idOrden, datos) {
     });
     if (resultado.idVentaEnPreparacion != null) {
       void notificarEstadoPedido(resultado.idVentaEnPreparacion, 'En proceso');
+      if (resultado.orden.tipo === TIPO_PEDIDO) {
+        void notificarPersonalWeb({
+          modulo: 'Orden de Producción',
+          titulo: 'Pedido en preparación',
+          mensaje: `El pedido #${resultado.idVentaEnPreparacion} comenzó su preparación.`,
+          tipo: 'pedido_cambio',
+          referencia: resultado.orden.id_orden_produccion,
+          claveEvento: `pedido-produccion-iniciada:${resultado.orden.id_orden_produccion}`,
+        });
+      }
     }
     return resultado.orden;
   } catch (error) {
@@ -1362,6 +1373,14 @@ async function completarPreparacion(idOrden, datos, automatico) {
       const { rows } = await query('SELECT estado FROM tb_venta WHERE id_venta = $1::int', [resultado.idVenta]);
       if (!rows[0]) throw new AppError('Venta no encontrada.', 404);
       resultado.orden.estado_venta = rows[0].estado;
+      void notificarPersonalWeb({
+        modulo: 'Orden de Producción',
+        titulo: 'Pedido completado',
+        mensaje: `La orden del pedido #${resultado.idVenta} fue completada.`,
+        tipo: 'pedido_cambio',
+        referencia: resultado.orden.id_orden_produccion,
+        claveEvento: `pedido-produccion-completado:${resultado.orden.id_orden_produccion}`,
+      });
     }
     return resultado?.orden ?? null;
   } catch (error) {
@@ -1374,7 +1393,7 @@ export const completarPreparacionAutomatica = (idOrden) => completarPreparacion(
 
 export async function darBajaOrdenProduccion(idOrden, datos) {
   try {
-    return await transaction(async (client) => {
+    const orden = await transaction(async (client) => {
       const { row } = await obtenerOrdenEnConexion(client, idOrden, { bloquear: true });
       validarTransicion(row.estado, ESTADO_CANCELADA);
       const historial = detalleHistoria(row.historial, {
@@ -1391,6 +1410,17 @@ export async function darBajaOrdenProduccion(idOrden, datos) {
       );
       return (await obtenerOrdenEnConexion(client, idOrden)).orden;
     });
+    if (orden.tipo === TIPO_PEDIDO) {
+      void notificarPersonalWeb({
+        modulo: 'Orden de Producción',
+        titulo: 'Pedido cancelado',
+        mensaje: `La orden del pedido #${orden.id_venta} fue cancelada.`,
+        tipo: 'pedido_cancelado',
+        referencia: orden.id_orden_produccion,
+        claveEvento: `pedido-produccion-cancelado:${orden.id_orden_produccion}`,
+      });
+    }
+    return orden;
   } catch (error) {
     throw mapearError(error);
   }

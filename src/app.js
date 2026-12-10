@@ -22,10 +22,12 @@ import ordenesCompraRouter from './routes/ordenesCompra.routes.js';
 import comprasRouter from './routes/compras.routes.js';
 import parametrosCostosRouter from './routes/parametrosCostos.routes.js';
 import eventosRouter from './routes/eventos.routes.js';
+import notificacionesWebRouter from './routes/notificacionesWeb.routes.js';
 import chatbotRouter from './routes/chatbot.routes.js';
 import { limitarTiempoChatbot } from './controllers/chatbot.controller.js';
 import { emitirCambios } from './services/eventos.service.js';
 import { notificarInsumosCriticosPush } from './services/notificacionesPush.service.js';
+import { notificarInsumosCriticosWeb } from './services/notificacionesWeb.service.js';
 
 const app = express();
 
@@ -111,6 +113,7 @@ app.use('/api', (req, res, next) => {
         const recurso = req.path.toLowerCase().split('/').filter(Boolean)[0];
         if (RECURSOS_QUE_PUEDEN_CAMBIAR_STOCK.has(recurso)) {
           void notificarInsumosCriticosPush();
+          void notificarInsumosCriticosWeb();
         }
       });
     }
@@ -137,6 +140,7 @@ app.use('/api', proveedoresRouter);
 app.use('/api', ordenesCompraRouter);
 app.use('/api', comprasRouter);
 app.use('/api', parametrosCostosRouter);
+app.use('/api', notificacionesWebRouter);
 app.use('/api', eventosRouter);
 app.use('/api', chatbotRouter);
 
